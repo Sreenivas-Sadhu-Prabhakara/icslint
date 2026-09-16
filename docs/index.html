@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<base href="/icslint/">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>icslint — check an .ics calendar file against RFC 5545</title>
+<meta name="description" content="Open a .ics file and see every RFC 5545 rule it breaks, each one quoted to the section it comes from, anchored to the line in your file, and told with the ambiguity it leaves behind. Offline, deterministic, no network call.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="icslint — check an .ics calendar file against RFC 5545">
+<meta property="og:description" content="Every rule your calendar file breaks, quoted to its section of RFC 5545 and anchored to the line. Runs on your own machine, offline.">
+<meta property="og:url" content="https://sreenivas-sadhu-prabhakara.github.io/icslint/">
+<meta property="og:image" content="https://sreenivas-sadhu-prabhakara.github.io/icslint/icons/Icon-512.png">
+<link rel="icon" type="image/png" href="favicon.png">
+<style>
+  :root{
+    --bg:#f4f4f8; --card:#ffffff; --ink:#1a1b22; --muted:#585b6b;
+    --brand:#3e3191; --brand-ink:#2c2370; --line:#dcdce6; --accent:#f0f0f6;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#14151c; --card:#1d1f29; --ink:#ecedf4; --muted:#b2b6c6;
+           --brand:#b4aaf2; --brand-ink:#cfc6fa; --line:#2d3040; --accent:#13141b; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg); color:var(--ink);
+       font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       font-variant-numeric:tabular-nums}
+  .wrap{max-width:62rem; margin:0 auto; padding:0 1.25rem}
+  header{padding:4rem 0 1rem; text-align:center}
+  h1{font-size:2.6rem; line-height:1.15; letter-spacing:-.02em; margin:.2em 0 .25em}
+  h2{font-size:1.5rem; margin:2.5rem 0 .6rem}
+  h3{font-size:1.05rem; margin:1.4rem 0 .3rem}
+  .eyebrow{color:var(--brand); font-weight:700; letter-spacing:.09em;
+           text-transform:uppercase; font-size:.8rem}
+  .tag{color:var(--muted); font-size:1.15rem; max-width:42rem; margin:.5rem auto 0}
+  .demo{background:var(--card); border:1px solid var(--line); border-radius:1rem;
+        padding:.75rem; margin:2rem 0 .5rem}
+  #flutter-app{position:relative; width:100%; height:78vh; min-height:34rem;
+               border-radius:.7rem; overflow:hidden; background:var(--bg)}
+  .demo-note{color:var(--muted); font-size:.9rem; text-align:center; margin:.6rem 0 0}
+  .cols{display:grid; grid-template-columns:1fr 1fr; gap:1.5rem; margin:1.5rem 0}
+  @media (max-width:52rem){ .cols{grid-template-columns:1fr} h1{font-size:2rem} }
+  .card{background:var(--card); border:1px solid var(--line);
+        border-radius:.8rem; padding:1.1rem 1.3rem}
+  code{background:var(--accent); padding:.1rem .35rem; border-radius:.25rem;
+       font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.9em}
+  pre{background:var(--accent); border:1px solid var(--line); border-radius:.6rem;
+      padding:.9rem 1rem; overflow-x:auto;
+      font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.85rem; line-height:1.55}
+  table{border-collapse:collapse; width:100%; font-size:.95rem}
+  th,td{border-bottom:1px solid var(--line); padding:.4rem .5rem; text-align:left; vertical-align:top}
+  td.n,th.n{text-align:right; white-space:nowrap}
+  ul{padding-left:1.15rem}
+  li{margin:.45rem 0}
+  a{color:var(--brand)}
+  .faq dt{font-weight:650; margin-top:1.1rem}
+  .faq dd{margin:.3rem 0 0; color:var(--muted)}
+  footer{color:var(--muted); font-size:.88rem; text-align:center;
+         padding:3rem 0 4rem; border-top:1px solid var(--line); margin-top:3rem}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow">icslint</div>
+    <h1>Check an .ics calendar file against RFC 5545</h1>
+    <p class="tag">Paste a calendar export and see every rule it breaks: each one
+    quoted to the section of the specification it comes from, anchored to the
+    line in your file, and told with the ambiguity the violation leaves
+    behind.</p>
+  </header>
+
+  <div class="demo">
+    <div id="flutter-app"></div>
+  </div>
+  <p class="demo-note">This is the whole tool, running in your browser with
+  nothing behind it. The reports it starts with are made up and marked SAMPLE;
+  edits you make here are thrown away when you reload, and nothing you paste
+  leaves the page.</p>
+
+  <div class="cols">
+    <div class="card">
+      <h2>What it does</h2>
+      <ul>
+        <li>Reads the file the way the specification does: physical lines, then
+        unfolding, then names, parameters and values.</li>
+        <li>Anchors every finding to the physical line in your file, including
+        for a property folded across three of them.</li>
+        <li>Quotes the sentence of RFC 5545 the file is breaking, with the
+        section it is in, so you can check it yourself.</li>
+        <li>Says what the violation leaves undecided, which is the part a plain
+        error message never tells you.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>What it is</h2>
+      <p>One Go program with two ways to run it: name some files and it prints
+      what is wrong with them, or start it with none and it serves a JSON API on
+      localhost. Both read the same rule book, out of one SQLite file it makes
+      for you.</p>
+      <p>The rule book is the product, and it is yours. Re-grade a rule or switch
+      it off, and no later version of this program will put it back.</p>
+    </div>
+  </div>
+
+  <h2>A worked example</h2>
+  <p>An invitation typed out by hand. It opens anywhere, and it breaks five
+  rules. Here is one of the five, exactly as the command line prints it:</p>
+  <pre>$ icslint invitation.ics
+invitation.ics:8: time    ICS-T-DTEND-BEFORE-DTSTART  DTEND 20260716T090000 is before DTSTART 20260716T093000 on line 7
+        | DTEND;TZID=Asia/Kolkata:20260716T090000
+        rule:      DTEND is later in time than DTSTART.
+        RFC 5545 section 3.8.2.2: its value MUST be later in time than the value of the "DTSTART" property
+        leaves open: The component covers no stretch of time going forwards, so how long it lasts is not stated by the file and has to be invented by whoever reads it.
+
+invitation.ics: 5 findings over 13 lines, from 29 active rules
+  4 MUST, and it moves a date or a time; 1 SHOULD</pre>
+  <p>The whole of that file, all five findings, the five steps the checker goes
+  through and where every figure comes from are written out on the companion
+  page: <a href="https://sreenivas-sadhu-prabhakara.github.io/icslint-explained/">icslint, explained</a>.</p>
+
+  <h2>The severity scale</h2>
+  <p>Four tiers, and every one of them is something the specification itself
+  settles. None of them is a claim about what any other program does with your
+  file.</p>
+  <table>
+    <tr><th class="n">Tier</th><th>Meaning</th></tr>
+    <tr><td class="n">1</td><td>a MUST-violation that changes the meaning of a date or a time</td></tr>
+    <tr><td class="n">2</td><td>a MUST-violation that changes no date and no time</td></tr>
+    <tr><td class="n">3</td><td>a SHOULD-violation</td></tr>
+    <tr><td class="n">4</td><td>not a well-formed content line</td></tr>
+  </table>
+
+  <h2 id="faq">Questions</h2>
+  <dl class="faq">
+    <dt>Does it need an internet connection?</dt>
+    <dd>No. The program runs on your own machine and reads its rule book out of
+    its own database. This page is the only part that is on the web, and it makes
+    no request of its own once it has loaded.</dd>
+
+    <dt>Where does the file I paste go?</dt>
+    <dd>On this page, nowhere: the whole checker is in the page, and reloading
+    throws everything away. Against the real program, to localhost and into one
+    SQLite file on your own machine if you choose to keep the report.</dd>
+
+    <dt>Where do the rules come from?</dt>
+    <dd>Every one of them quotes a sentence, or a piece of the grammar, out of
+    RFC 5545, with the section it is in. You can read the section and disagree,
+    and if you do, you can change the rule.</dd>
+
+    <dt>Will an update overwrite the severities I have set?</dt>
+    <dd>No. Every rule arrives marked as shipped, and the moment you change one
+    it is marked as yours. A later version can correct a rule you never touched,
+    and will leave alone any grading you chose.</dd>
+
+    <dt>Does it fix the file?</dt>
+    <dd>No. It reads the file and tells you what is wrong with it. The editing
+    is yours.</dd>
+
+    <dt>Can I use it in a script?</dt>
+    <dd>Yes. Name the files on the command line and it prints one line per
+    finding in the shape editors already understand, then exits 0 when nothing
+    was found and 1 when something was.</dd>
+  </dl>
+
+  <h2>Honest limits</h2>
+  <ul data-section="limits">
+<li>icslint reads a .ics file and says where it breaks RFC 5545. It cannot tell you whether the file says what its author meant.</li>
+<li>It says nothing about what any calendar program will do with a file, because it cannot see one, it cannot test one offline, and an answer like that would stop being true without anyone noticing.</li>
+<li>It carries no time zone database, so it will not put two local times written under two different TZID values in order, and it says nothing rather than guessing.</li>
+<li>It reports a line break that is not CRLF. It does not report a file whose last line has no line break at all.</li>
+<li>It checks the rules in its own rule book and no others, so a file it passes is a file that broke none of those rules, not a file that is correct.</li>
+<li>It repairs nothing. There is no fix, no reformat and no rewrite: it reads the file and tells you, and the editing is yours.</li>
+<li>Your files and your saved reports live in one SQLite file on your own machine. Nothing here copies it anywhere, and there is no backup, so copying that file is your job.</li>
+  </ul>
+
+  <footer>
+    icslint. Free, MIT-licensed, and run by you on your own machine. RFC 5545 is
+    published by the IETF and is free to read.
+  </footer>
+
+</div>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "icslint",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS, Linux, Windows",
+  "url": "https://sreenivas-sadhu-prabhakara.github.io/icslint/",
+  "description": "Open a .ics file and see every RFC 5545 rule it breaks, each one quoted to the section it comes from, anchored to the line in your file, and told with the ambiguity it leaves behind.",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Does it need an internet connection?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. The program runs on your own machine and reads its rule book out of its own database. This page is the only part that is on the web, and it makes no request of its own once it has loaded." }
+    },
+    {
+      "@type": "Question",
+      "name": "Where does the file I paste go?",
+      "acceptedAnswer": { "@type": "Answer", "text": "On this page, nowhere: the whole checker is in the page, and reloading throws everything away. Against the real program, to localhost and into one SQLite file on your own machine if you choose to keep the report." }
+    },
+    {
+      "@type": "Question",
+      "name": "Where do the rules come from?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Every one of them quotes a sentence, or a piece of the grammar, out of RFC 5545, with the section it is in. You can read the section and disagree, and if you do, you can change the rule." }
+    },
+    {
+      "@type": "Question",
+      "name": "Will an update overwrite the severities I have set?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. Every rule arrives marked as shipped, and the moment you change one it is marked as yours. A later version can correct a rule you never touched, and will leave alone any grading you chose." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does it fix the file?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. It reads the file and tells you what is wrong with it. The editing is yours." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use it in a script?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Name the files on the command line and it prints one line per finding in the shape editors already understand, then exits 0 when nothing was found and 1 when something was." }
+    }
+  ]
+}
+</script>
+
+<script src="flutter.js" defer></script>
+<script>
+  if (!window._flutter) { window._flutter = {}; }
+  _flutter.buildConfig = {"engineRevision":"c416acfeb8126e097f758c664aaa3da929e27da0","builds":[{"compileTarget":"dart2js","renderer":"canvaskit","mainJsPath":"main.dart.js"},{}],"useLocalCanvasKit":true};
+</script>
+<script>
+  // The loader needs _flutter.buildConfig, which only the generated
+  // flutter_bootstrap.js carries. scripts/build-web.sh lifts it out of that file
+  // and writes it into the placeholder above; without that step this page would
+  // load and show nothing but the text.
+  window.addEventListener('load', function () {
+    window._flutter.loader.load({
+      config: {
+        hostElement: document.querySelector('#flutter-app'),
+        canvasKitBaseUrl: "canvaskit/",
+        fontFallbackBaseUrl: "fonts/"
+      }
+    });
+  });
+</script>
+
+</body>
+</html>

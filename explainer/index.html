@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>icslint, explained — how a calendar file is checked against RFC 5545</title>
+<meta name="description" content="How icslint reads a .ics file, which rules it checks, where each rule comes from in RFC 5545, and what every finding leaves undecided. Written out in full, with a worked example you can follow line by line.">
+<style>
+  :root{
+    --bg:#f4f4f8; --card:#ffffff; --ink:#1a1b22; --muted:#585b6b;
+    --brand:#3e3191; --line:#dcdce6; --code:#f0f0f6; --gutter:#5b5e72;
+    --flag:#7a4600;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#14151c; --card:#1d1f29; --ink:#ecedf4; --muted:#b2b6c6;
+           --brand:#b4aaf2; --line:#2d3040; --code:#13141b; --gutter:#a9adbf;
+           --flag:#f0be85; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg); color:var(--ink);
+       font:16px/1.65 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       font-variant-numeric:tabular-nums}
+  .wrap{max-width:52rem; margin:0 auto; padding:0 1.25rem 5rem}
+  header{padding:3.5rem 0 1rem}
+  h1{font-size:2.2rem; line-height:1.15; letter-spacing:-.02em; margin:.2em 0 .3em}
+  h2{font-size:1.4rem; margin:2.8rem 0 .5rem; border-top:1px solid var(--line); padding-top:1.6rem}
+  h3{font-size:1.05rem; margin:1.6rem 0 .3rem}
+  .lede{color:var(--muted); font-size:1.1rem}
+  section{margin:0}
+  pre{background:var(--code); border:1px solid var(--line); border-radius:.6rem;
+      padding:.9rem 1rem; overflow-x:auto;
+      font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.85rem; line-height:1.55}
+  pre .g{color:var(--gutter)}
+  code{background:var(--code); padding:.1rem .35rem; border-radius:.25rem;
+       font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.9em}
+  table{border-collapse:collapse; width:49.5rem; max-width:49.5rem; font-size:.95rem; margin:.8rem 0}
+  th,td{border-bottom:1px solid var(--line); padding:.45rem .5rem; text-align:left; vertical-align:top}
+  td.n,th.n{text-align:right; white-space:nowrap}
+  blockquote{margin:.6rem 0; padding:.5rem .9rem; border-left:3px solid var(--brand);
+             color:var(--ink); background:var(--card)}
+  .prov{display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.04em;
+        text-transform:uppercase; border:1px solid currentColor; border-radius:999px;
+        padding:.05rem .45rem; vertical-align:.08em}
+  [data-prov]{font-weight:600}
+  ul{padding-left:1.15rem}
+  li{margin:.45rem 0}
+  a{color:var(--brand)}
+  footer{color:var(--muted); font-size:.88rem; padding:2.5rem 0 0;
+         border-top:1px solid var(--line); margin-top:3rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>icslint, explained</h1>
+  <p class="lede">What it reads, which rules it checks, where each rule comes
+  from, and what every finding leaves you not knowing. Written out in full so
+  you can check it against the specification yourself.</p>
+</header>
+
+<!-- 1. the problem, in the vocabulary of the people who have it ------------->
+<section data-section="problem">
+<h2>The problem</h2>
+
+<p>Somebody sends you an <code>.ics</code> file. It opens. Nothing complains.
+Two weeks later the meeting is at the wrong hour for half the people who were
+invited, and nobody can say why, because the file still opens and still looks
+right.</p>
+
+<p>Here is the sample file this page works through. It is thirteen lines long,
+it was typed out by hand, and nothing about it looks wrong:</p>
+
+<pre><span class="g"> 1</span>  BEGIN:VCALENDAR
+<span class="g"> 2</span>  VERSION:2.0
+<span class="g"> 3</span>  PRODID:-//Sample Org//Sample hand export//EN
+<span class="g"> 4</span>  BEGIN:VEVENT
+<span class="g"> 5</span>  UID:sample-0001
+<span class="g"> 6</span>  DTSTAMP:20260112T101500
+<span class="g"> 7</span>  DTSTART;TZID=Asia/Kolkata:20260716T093000
+<span class="g"> 8</span>  DTEND;TZID=Asia/Kolkata:20260716T090000
+<span class="g"> 9</span>  SUMMARY:Sample data: quarterly planning, made up for this page
+<span class="g">10</span>  DESCRIPTION:This sample description is folded over two lines so the
+<span class="g">11</span>    report can show that it points at the line a property starts on.
+<span class="g">12</span>  END:VEVENT
+<span class="g">13</span>  END:VCALENDAR</pre>
+
+<p>Read line <span data-prov="own">7</span> and line
+<span data-prov="own">8</span> together. The event starts at half past nine and
+ends at nine. It also names a time zone, <code>Asia/Kolkata</code>, that the
+file itself never defines, so the offset that turns those wall-clock times into
+instants is not in the file at all.</p>
+
+<p>icslint opens the file and says where it breaks the specification, quoting the
+sentence it is breaking and pointing at the line. It says nothing about what any
+other program will do with the file: it cannot see one, it could not test one
+without going online, and an answer like that stops being true without anyone
+noticing.</p>
+</section>
+
+<!-- 2. the math, in full --------------------------------------------------->
+<section data-section="math">
+<h2>How the check is done, in full</h2>
+
+<p>There is no arithmetic here to check on paper. What there is instead is a
+chain of five steps, and every finding in a report is the output of one of
+them. You can follow the chain by hand on the file above.</p>
+
+<h3>Step 1 — split the file into physical lines</h3>
+<p>Every line keeps the number an editor would show for it, and the terminator
+it actually used. RFC 5545 says the terminator is CRLF:</p>
+<blockquote data-prov="cited" data-cite="RFC 5545 section 3.1">Content lines are
+delimited by a line break, which is a CRLF sequence (CR character followed by
+LF character). — RFC 5545 section 3.1</blockquote>
+
+<h3>Step 2 — unfold, keeping the first line's number</h3>
+<p>A long property is split across several lines by inserting a break and one
+space. Lines <span data-prov="own">10</span> and
+<span data-prov="own">11</span> above are one property written twice. Unfolding
+joins them back together, and the anchor for anything said about that property
+stays at the line it <em>starts</em> on, which is
+<span data-prov="own">10</span>. A checker that renumbered while it unfolded
+would point one line low for everything below, and nothing else in its report
+would look wrong.</p>
+
+<h3>Step 3 — parse each content line into a name, its parameters and its value</h3>
+<p>The scan is left to right, because a colon inside a quoted parameter value
+does not end the parameter list. Splitting on the first colon reads
+<code>ALTREP="cid:part1@example.org":The Fall</code> as a property whose value
+is <code>part1@example.org":The Fall</code>, and loses the real one without
+saying so.</p>
+
+<h3>Step 4 — run the detectors</h3>
+<p>Each detector reads the parsed file and, when it finds something, produces a
+rule code and a line number. Nothing is reported yet.</p>
+
+<h3>Step 5 — the rule book has the last word</h3>
+<p>Every raw finding is looked up in the rule book. A code that is not in it, or
+whose rule has been switched off, is dropped. A code that is in it takes that
+rule's severity, its wording, its quoted sentence and its ambiguity. The list is
+then sorted by line, then by rule code, and numbered.</p>
+<p>That last step is not a detail. It is why switching a rule off in the
+interface stops the findings it explained on the very next check, with no new
+version of this program: the rule book is the product, and the code only knows
+how to notice things.</p>
+
+<h3>The worked example</h3>
+<p>Running the file above through those five steps gives
+<span data-repro="scan:DEMO-0001:findings" data-prov="own">5</span> findings over
+<span data-repro="scan:DEMO-0001:lines" data-prov="own">13</span> lines, checked
+against <span data-repro="corpus:active" data-prov="own">29</span> rules that
+were in use. In order:</p>
+
+<table>
+  <tr><th class="n">Line</th><th>Rule</th><th>What was found</th></tr>
+  <tr>
+    <td class="n"><span data-repro="scan:DEMO-0001:f1:line" data-prov="own">5</span></td>
+    <td><code data-repro="scan:DEMO-0001:f1:code">ICS-S-UID-NO-DOMAIN</code></td>
+    <td>the UID carries no @ and so no domain identifier on its right-hand side</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="scan:DEMO-0001:f2:line" data-prov="own">6</span></td>
+    <td><code data-repro="scan:DEMO-0001:f2:code">ICS-T-DTSTAMP-NOT-UTC</code></td>
+    <td>DTSTAMP is a local time with no zone, and the specification requires the UTC form</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="scan:DEMO-0001:f3:line" data-prov="own">7</span></td>
+    <td><code data-repro="scan:DEMO-0001:f3:code">ICS-T-TZID-NO-VTIMEZONE</code></td>
+    <td>TZID=Asia/Kolkata, and this file carries no VTIMEZONE with that TZID</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="scan:DEMO-0001:f4:line" data-prov="own">8</span></td>
+    <td><code data-repro="scan:DEMO-0001:f4:code">ICS-T-DTEND-BEFORE-DTSTART</code></td>
+    <td>DTEND 20260716T090000 is before DTSTART 20260716T093000 on line 7</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="scan:DEMO-0001:f5:line" data-prov="own">8</span></td>
+    <td><code data-repro="scan:DEMO-0001:f5:code">ICS-T-TZID-NO-VTIMEZONE</code></td>
+    <td>the same zone again, on the other end of the event</td>
+  </tr>
+</table>
+
+<p>Take the fourth of those. The rule is drawn from
+<span data-prov="cited" data-cite="RFC 5545 section 3.8.2.2"
+      data-repro="rule:ICS-T-DTEND-BEFORE-DTSTART:reference">RFC 5545 section 3.8.2.2</span>,
+which says of DTEND:</p>
+<blockquote>its value MUST be later in time than the value of the “DTSTART”
+property</blockquote>
+<p>It ships at severity
+<span data-repro="rule:ICS-T-DTEND-BEFORE-DTSTART:tier" data-prov="own">1</span>
+on the four-way scale below, because it is a MUST-violation and it changes how
+long the event is.</p>
+
+<h3>The severity scale</h3>
+<p>Four tiers, and each one is something the specification itself settles:</p>
+<table>
+  <tr><th class="n">Tier</th><th>Meaning</th></tr>
+  <tr><td class="n">1</td><td>a MUST-violation that changes the meaning of a date or a time</td></tr>
+  <tr><td class="n">2</td><td>a MUST-violation that changes no date and no time</td></tr>
+  <tr><td class="n">3</td><td>a SHOULD-violation</td></tr>
+  <tr><td class="n">4</td><td>not a well-formed content line</td></tr>
+</table>
+<p>The scale is deliberately not "how loudly some other program fails". That
+would be a claim about software this program cannot see and cannot test without
+going online, and it would rot. What RFC 5545 requires is written down, it can
+be quoted, and it will say the same thing next year.</p>
+
+<h3>Two things it refuses to work out</h3>
+<p>The second sample file that ships with it breaks nothing at all, and the
+report for it says so with
+<span data-repro="scan:DEMO-0002:findings" data-prov="own">0</span> findings
+rather than showing an empty list.</p>
+<p>And when a file puts DTSTART under one TZID and DTEND under another, it will
+not tell you which comes first. Ordering those two needs the offset rules for
+both zones on both dates, this program carries no zone database, and it makes no
+network call. It says nothing instead of guessing.</p>
+</section>
+
+<!-- 3. provenance, per number ---------------------------------------------->
+<section data-section="provenance">
+<h2>Where every number on this page comes from</h2>
+
+<p>Three labels, and every figure above carries exactly one of them.</p>
+
+<table>
+  <tr><th>Label</th><th>What it means</th></tr>
+  <tr>
+    <td><span class="prov">your own data</span></td>
+    <td>A number that comes out of the file you gave it: a line number, a count
+    of findings, a count of rules in use. It is true of your file and of nothing
+    else.</td>
+  </tr>
+  <tr>
+    <td><span class="prov">cited source</span></td>
+    <td>A requirement quoted from RFC 5545, with the section it is in printed
+    beside it. Every one of the
+    <span data-repro="corpus:total" data-prov="own">29</span> rules that ship
+    with this program carries one.</td>
+  </tr>
+  <tr>
+    <td><span class="prov">editable default, uncited</span></td>
+    <td>A round number chosen to keep a report readable, drawn from nothing and
+    presented as nothing. There are three of them, and they are listed below.</td>
+  </tr>
+</table>
+
+<h3>The rules: cited, one by one</h3>
+<p>Every rule in the book names an RFC 5545 section and quotes the sentence, or
+the piece of the grammar, that states the requirement. Where the requirement is
+written inside a comment in the grammar, the quote keeps the leading semicolons
+exactly as the RFC prints them, so you can find the line rather than a
+paraphrase of it. Nothing in the book is a claim about any other program.</p>
+<p>The rule used in the worked example above is drawn from section
+<span data-repro="rule:ICS-T-DTEND-BEFORE-DTSTART:section" data-prov="own">3.8.2.2</span>,
+and the requirement on line breaks is drawn from
+<span data-prov="cited" data-cite="RFC 5545 section 3.1"
+      data-repro="rule:ICS-W-LINE-BREAK:reference">RFC 5545 section 3.1</span>.</p>
+
+<h3>The three uncited defaults</h3>
+<p>These are not drawn from RFC 5545 and are not presented as if they were.
+They keep a report readable, they can all be changed, and changing one marks it
+as yours for good.</p>
+<table>
+  <tr><th>Setting</th><th class="n">Ships at</th><th>What it does</th></tr>
+  <tr>
+    <td>Most findings one report carries</td>
+    <td class="n"><span data-repro="setting:max_findings_per_report:value" data-prov="default">500</span></td>
+    <td>A report longer than this is cut, and the report says it was cut. A short
+    list shown as a whole one would be worse than no list.</td>
+  </tr>
+  <tr>
+    <td>Largest file it will read</td>
+    <td class="n"><span data-repro="setting:max_file_bytes:value" data-prov="default">4000000</span></td>
+    <td>A file over this is not read at all, and the report says so rather than
+    reporting no findings.</td>
+  </tr>
+  <tr>
+    <td>Characters of a line quoted back</td>
+    <td class="n"><span data-repro="setting:excerpt_chars:value" data-prov="default">120</span></td>
+    <td>How much of an offending line is shown beside the finding.</td>
+  </tr>
+</table>
+
+<h3>What happens when a better rule ships</h3>
+<p>Every rule arrives marked as shipped. Change its severity, or switch it off,
+and that row is marked as yours, permanently. A later version of this program
+can correct a rule you never touched, and will never overwrite one you chose.
+Nothing anywhere puts a row back under its control.</p>
+<p>A report you have already saved is a snapshot as well: it keeps the wording
+the rules had on the day it was made, so editing a rule changes what the next
+report says and never what an old one said.</p>
+</section>
+
+<!-- 4. honest limits ------------------------------------------------------->
+<section>
+<h2>Honest limits</h2>
+<ul data-section="limits">
+<li>icslint reads a .ics file and says where it breaks RFC 5545. It cannot tell you whether the file says what its author meant.</li>
+<li>It says nothing about what any calendar program will do with a file, because it cannot see one, it cannot test one offline, and an answer like that would stop being true without anyone noticing.</li>
+<li>It carries no time zone database, so it will not put two local times written under two different TZID values in order, and it says nothing rather than guessing.</li>
+<li>It reports a line break that is not CRLF. It does not report a file whose last line has no line break at all.</li>
+<li>It checks the rules in its own rule book and no others, so a file it passes is a file that broke none of those rules, not a file that is correct.</li>
+<li>It repairs nothing. There is no fix, no reformat and no rewrite: it reads the file and tells you, and the editing is yours.</li>
+<li>Your files and your saved reports live in one SQLite file on your own machine. Nothing here copies it anywhere, and there is no backup, so copying that file is your job.</li>
+</ul>
+</section>
+
+<!-- 5. no leakage ---------------------------------------------------------->
+<section data-section="no-leak">
+<h2>What this page is, and is not</h2>
+
+<p>This page is a plain HTML file. It carries no script, loads no font, fetches
+no image and makes no request of any kind when you open it, so reading it tells
+nobody that you did. It reads the same with JavaScript switched off.</p>
+
+<p>There is no analytics on it, no tracker, no embed and no cookie. It links to
+one place: the program it describes. It does not link to anything else, it is
+not part of a collection, and there is nothing else of its kind to be counted
+against.</p>
+
+<p>The program it describes is the same: it serves its own interface from one
+binary on your own machine, over localhost, and the whole of RFC 5545 that it
+knows is compiled into it. There is no call home, no update check and no
+account.</p>
+</section>
+
+<footer>
+  icslint, explained. MIT-licensed. RFC 5545, "Internet Calendaring and
+  Scheduling Core Object Specification (iCalendar)", is published by the IETF and
+  is free to read.
+</footer>
+
+</div>
+</body>
+</html>
