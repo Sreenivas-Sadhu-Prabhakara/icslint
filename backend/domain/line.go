@@ -115,7 +115,7 @@ func SplitLines(src string) []SourceLine {
 // third line, which is what the specification's own example shows.
 type ContentLine struct {
 	// Line is the 1-based number of the FIRST physical line. This is the
-	// anchor every finding about this property reports.
+	// anchor a finding about the property AS A WHOLE reports.
 	Line int
 	// LastLine is the number of the last physical line folded into it, equal to
 	// Line when the property was not folded.
@@ -124,6 +124,41 @@ type ContentLine struct {
 	Text string
 	// Folded is true when at least one continuation line was joined on.
 	Folded bool
+	// Segments maps offsets in Text back to the physical lines they were read
+	// from, so a finding about ONE CHARACTER can be anchored to the line that
+	// character is actually on. See LineAt.
+	Segments []FoldSegment
+}
+
+// FoldSegment records that the text from Start onwards came from physical line
+// Line, up to the next segment's Start.
+//
+// Without this, every finding about a folded property was reported against the
+// line the property STARTS on, and the excerpt printed beside it was that first
+// physical line -- so a control character on a continuation line was reported
+// at a line whose text does not contain it, quoting an excerpt with no trace of
+// it. A reader who jumped to the line and searched for what the report quoted
+// found nothing.
+type FoldSegment struct {
+	// Start is the byte offset in ContentLine.Text where this physical line's
+	// contribution begins.
+	Start int
+	// Line is the 1-based physical line number.
+	Line int
+}
+
+// LineAt returns the physical line number the byte at offset off in Text was
+// read from. An offset outside the text answers with the first line, which is
+// the anchor for the property as a whole.
+func (c ContentLine) LineAt(off int) int {
+	line := c.Line
+	for _, seg := range c.Segments {
+		if off < seg.Start {
+			break
+		}
+		line = seg.Line
+	}
+	return line
 }
 
 // isContinuation reports whether a physical line is a folded continuation of
@@ -144,6 +179,10 @@ func Unfold(lines []SourceLine) []ContentLine {
 	for _, ln := range lines {
 		if isContinuation(ln.Text) && len(out) > 0 {
 			last := &out[len(out)-1]
+			// The offset the continuation's text lands at is the length of
+			// what has been joined so far, recorded before it is appended.
+			last.Segments = append(last.Segments,
+				FoldSegment{Start: len(last.Text), Line: ln.Number})
 			last.Text += ln.Text[1:]
 			last.LastLine = ln.Number
 			last.Folded = true
@@ -153,6 +192,7 @@ func Unfold(lines []SourceLine) []ContentLine {
 			Line:     ln.Number,
 			LastLine: ln.Number,
 			Text:     ln.Text,
+			Segments: []FoldSegment{{Start: 0, Line: ln.Number}},
 		})
 	}
 	return out

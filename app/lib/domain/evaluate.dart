@@ -101,30 +101,91 @@ const Set<String> _timedComponents = <String>{
   'VFREEBUSY',
 };
 
-/// Per component, the properties RFC 5545 says MUST NOT occur more than once. A
-/// property that may legitimately repeat is absent, so a file that repeats one
-/// of those is not reported.
-const Map<String, List<String>> _onceOnly = <String, List<String>>{
-  'VCALENDAR': <String>['PRODID', 'VERSION', 'CALSCALE', 'METHOD'],
-  'VEVENT': <String>[
-    'DTSTAMP', 'UID', 'DTSTART', 'CLASS', 'CREATED', 'DESCRIPTION', 'GEO',
-    'LAST-MODIFIED', 'LOCATION', 'ORGANIZER', 'PRIORITY', 'SEQUENCE',
-    'STATUS', 'SUMMARY', 'TRANSP', 'URL', 'RECURRENCE-ID', 'DTEND', 'DURATION',
+/// One group of properties from one component definition, with the sentence in
+/// that definition that says they may appear only once. Mirrors
+/// `onceOnlyGroup` in backend/domain/document.go.
+///
+/// The citation belongs on the group and not on the rule row because ONE rule
+/// covers six component definitions and no single sentence in RFC 5545 states
+/// the requirement for all of them.
+class _OnceOnlyGroup {
+  const _OnceOnlyGroup(this.section, this.quote, this.names);
+
+  final String section;
+  final String quote;
+  final List<String> names;
+}
+
+const String _onceRequired =
+    '; The following are REQUIRED, ; but MUST NOT occur more than once.';
+const String _onceOptional =
+    '; The following are OPTIONAL, ; but MUST NOT occur more than once.';
+const String _onceDTStart =
+    '; The following is REQUIRED if the component ; appears in an iCalendar '
+    'object that doesn\'t ; specify the "METHOD" property; otherwise, it ; is '
+    'OPTIONAL; in any case, it MUST NOT occur ; more than once.';
+const String _onceTZID =
+    "; 'tzid' is REQUIRED, but MUST NOT occur more ; than once.";
+const String _onceTZMeta =
+    "; 'last-mod' and 'tzurl' are OPTIONAL, ; but MUST NOT occur more than once.";
+
+/// Per component, the properties RFC 5545 says MUST NOT occur more than once,
+/// grouped by the sentence that says so. A property that may legitimately
+/// repeat is absent, so a file that repeats one of those is not reported.
+///
+/// DTEND and DURATION are absent from VEVENT, and DUE and DURATION from VTODO.
+/// RFC 5545 puts them in a group of their own whose whole comment is about the
+/// two appearing TOGETHER, not about either appearing twice, so reporting a
+/// second DTEND meant telling a developer the RFC forbids something it does
+/// not. The co-occurrence rule that is stated is checked as
+/// ICS-T-DTEND-AND-DURATION.
+const Map<String, List<_OnceOnlyGroup>> _onceOnly =
+    <String, List<_OnceOnlyGroup>>{
+  // Section 3.6, calprops.
+  'VCALENDAR': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6', _onceRequired, <String>['PRODID', 'VERSION']),
+    _OnceOnlyGroup('3.6', _onceOptional, <String>['CALSCALE', 'METHOD']),
   ],
-  'VTODO': <String>[
-    'DTSTAMP', 'UID', 'CLASS', 'COMPLETED', 'CREATED', 'DESCRIPTION', 'DTSTART',
-    'GEO', 'LAST-MODIFIED', 'LOCATION', 'ORGANIZER', 'PERCENT-COMPLETE',
-    'PRIORITY', 'RECURRENCE-ID', 'SEQUENCE', 'STATUS', 'SUMMARY', 'URL',
-    'DUE', 'DURATION',
+  // Section 3.6.1, eventprop.
+  'VEVENT': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6.1', _onceRequired, <String>['DTSTAMP', 'UID']),
+    _OnceOnlyGroup('3.6.1', _onceDTStart, <String>['DTSTART']),
+    _OnceOnlyGroup('3.6.1', _onceOptional, <String>[
+      'CLASS', 'CREATED', 'DESCRIPTION', 'GEO', 'LAST-MODIFIED', 'LOCATION',
+      'ORGANIZER', 'PRIORITY', 'SEQUENCE', 'STATUS', 'SUMMARY', 'TRANSP',
+      'URL', 'RECURRENCE-ID',
+    ]),
   ],
-  'VJOURNAL': <String>[
-    'DTSTAMP', 'UID', 'CLASS', 'CREATED', 'DTSTART', 'LAST-MODIFIED',
-    'ORGANIZER', 'RECURRENCE-ID', 'SEQUENCE', 'STATUS', 'SUMMARY', 'URL',
+  // Section 3.6.2, todoprop.
+  'VTODO': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6.2', _onceRequired, <String>['DTSTAMP', 'UID']),
+    _OnceOnlyGroup('3.6.2', _onceOptional, <String>[
+      'CLASS', 'COMPLETED', 'CREATED', 'DESCRIPTION', 'DTSTART', 'GEO',
+      'LAST-MODIFIED', 'LOCATION', 'ORGANIZER', 'PERCENT-COMPLETE',
+      'PRIORITY', 'RECURRENCE-ID', 'SEQUENCE', 'STATUS', 'SUMMARY', 'URL',
+    ]),
   ],
-  'VFREEBUSY': <String>[
-    'DTSTAMP', 'UID', 'CONTACT', 'DTSTART', 'DTEND', 'ORGANIZER', 'URL',
+  // Section 3.6.3, jourprop.
+  'VJOURNAL': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6.3', _onceRequired, <String>['DTSTAMP', 'UID']),
+    _OnceOnlyGroup('3.6.3', _onceOptional, <String>[
+      'CLASS', 'CREATED', 'DTSTART', 'LAST-MODIFIED', 'ORGANIZER',
+      'RECURRENCE-ID', 'SEQUENCE', 'STATUS', 'SUMMARY', 'URL',
+    ]),
   ],
-  'VTIMEZONE': <String>['TZID', 'LAST-MODIFIED', 'TZURL'],
+  // Section 3.6.4, freebusyprop. DTEND IS once-only here: unlike eventprop,
+  // freebusyprop lists it under the OPTIONAL-but-once sentence.
+  'VFREEBUSY': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6.4', _onceRequired, <String>['DTSTAMP', 'UID']),
+    _OnceOnlyGroup('3.6.4', _onceOptional, <String>[
+      'CONTACT', 'DTSTART', 'DTEND', 'ORGANIZER', 'URL',
+    ]),
+  ],
+  // Section 3.6.5, timezonec. TZID has a sentence of its own.
+  'VTIMEZONE': <_OnceOnlyGroup>[
+    _OnceOnlyGroup('3.6.5', _onceTZID, <String>['TZID']),
+    _OnceOnlyGroup('3.6.5', _onceTZMeta, <String>['LAST-MODIFIED', 'TZURL']),
+  ],
 };
 
 const Set<String> _timeBearing = <String>{
@@ -136,13 +197,36 @@ const Set<String> _timeBearing = <String>{
   'RDATE',
 };
 
+/// The value-type citations. ICS-T-VALUE-NOT-A-DATE covers three different
+/// faults and RFC 5545 states them in three different sections, so the rule row
+/// cannot carry one citation that is true of all of them. Mirrors the constants
+/// in backend/domain/evaluate.go.
+const String _secDate = '3.3.4';
+const String _quoteDate = 'date-month = 2DIGIT ;01-12 date-mday = 2DIGIT '
+    ';01-28, 01-29, 01-30, 01-31 ;based on month/year';
+const String _secTime = '3.3.12';
+const String _quoteTime = 'time-hour = 2DIGIT ;00-23 time-minute = 2DIGIT '
+    ';00-59 time-second = 2DIGIT ;00-60';
+const String _secDateTime = '3.3.5';
+const String _quoteDateTime =
+    'date-time = date "T" time ;As specified in the DATE and TIME '
+    ';value definitions';
+
 class _Raw {
-  const _Raw(this.code, this.line, this.excerpt, this.detail);
+  const _Raw(this.code, this.line, this.excerpt, this.detail,
+      {this.specSection = '', this.specQuote = ''});
 
   final String code;
   final int line;
   final String excerpt;
   final String detail;
+
+  /// The citation for THIS finding, where the corpus row cannot carry one that
+  /// is true of every finding the rule explains. Empty means the row governs,
+  /// which is the case for every rule but two. Mirrors `findingCited` in
+  /// backend/domain/evaluate.go.
+  final String specSection;
+  final String specQuote;
 }
 
 /// Checks one file against one corpus and returns the report.
@@ -204,8 +288,8 @@ Report evaluate(
       excerpt: _excerpt(r.excerpt, settings.excerptChars),
       detail: r.detail,
       ruleTitle: rule.title,
-      specSection: rule.specSection,
-      specQuote: rule.specQuote,
+      specSection: r.specSection.isEmpty ? rule.specSection : r.specSection,
+      specQuote: r.specSection.isEmpty ? rule.specQuote : r.specQuote,
       ambiguity: rule.ambiguity,
     ));
   }
@@ -310,20 +394,29 @@ List<_Raw> _checkContentLines(IcsDocument doc) {
           'the line carries no colon, so it has no property value'));
       continue;
     }
-    if (!validName(p.rawName)) {
+    // The two faults below are faults of ONE CHARACTER, so each is anchored to
+    // the physical line that character is on, not to the line the property
+    // starts on. For an unfolded property those are the same line; for a folded
+    // one they are not, and reporting the first line meant naming a line whose
+    // text does not contain what was reported, and printing it as the excerpt.
+    final badName = firstInvalidNameByte(p.rawName);
+    if (badName >= 0) {
+      final at = p.lineAt(badName);
       out.add(_Raw(
           RuleCodes.badName,
-          p.line,
-          doc.lineText(p.line),
+          at,
+          doc.lineText(at),
           'the property name "${p.rawName}" is not made only of letters, '
               'digits and hyphens'));
     }
-    for (final c in p.raw.codeUnits) {
+    for (var i = 0; i < p.raw.length; i++) {
+      final c = p.raw.codeUnitAt(i);
       if (isControlChar(c)) {
+        final at = p.lineAt(i);
         out.add(_Raw(
             RuleCodes.controlChar,
-            p.line,
-            doc.lineText(p.line),
+            at,
+            doc.lineText(at),
             'the line carries the control character '
                 '0x${c.toRadixString(16).toUpperCase().padLeft(2, '0')}'));
         break;
@@ -376,15 +469,16 @@ List<_Raw> _checkDelimiters(IcsDocument doc) {
   for (final p in doc.props) {
     for (final param in p.params) {
       for (final v in param.values) {
+        final at = p.lineAt(v.offset);
         if (v.unterminatedQuote) {
           out.add(_Raw(
               RuleCodes.paramDQuote,
-              p.line,
-              doc.lineText(p.line),
+              at,
+              doc.lineText(at),
               'the ${param.name} parameter opens a quoted value that the line '
                   'never closes'));
         } else if (v.innerQuote) {
-          out.add(_Raw(RuleCodes.paramDQuote, p.line, doc.lineText(p.line),
+          out.add(_Raw(RuleCodes.paramDQuote, at, doc.lineText(at),
               "the ${param.name} parameter's value carries a double-quote character"));
         }
       }
@@ -461,25 +555,34 @@ List<_Raw> _checkRequiredProperties(
 
 List<_Raw> _checkRepeatedProperties(IcsDocument doc, Component c) {
   final out = <_Raw>[];
-  final names = _onceOnly[c.name];
-  if (names != null) {
+  final groups = _onceOnly[c.name];
+  if (groups != null) {
     final counts = <String, List<IcsProperty>>{};
     for (final p in c.props) {
       counts.putIfAbsent(p.name, () => <IcsProperty>[]).add(p);
     }
-    final sorted = List<String>.from(names)..sort();
-    for (final name in sorted) {
-      final props = counts[name] ?? const <IcsProperty>[];
-      if (props.length < 2) {
-        continue;
+    // Each finding cites the section that defines THIS component and quotes the
+    // sentence in it that governs THIS property.
+    final repeats = <MapEntry<String, _OnceOnlyGroup>>[];
+    for (final g in groups) {
+      for (final name in g.names) {
+        if ((counts[name] ?? const <IcsProperty>[]).length > 1) {
+          repeats.add(MapEntry<String, _OnceOnlyGroup>(name, g));
+        }
       }
+    }
+    repeats.sort((a, b) => a.key.compareTo(b.key));
+    for (final r in repeats) {
+      final props = counts[r.key]!;
       for (final p in props.skip(1)) {
         out.add(_Raw(
             RuleCodes.propertyRepeated,
             p.line,
             doc.lineText(p.line),
-            '$name appears ${props.length} times in this ${c.name}; '
-                'the first is on line ${props.first.line}'));
+            '${r.key} appears ${props.length} times in this ${c.name}; '
+                'the first is on line ${props.first.line}',
+            specSection: r.value.section,
+            specQuote: r.value.quote));
       }
     }
   }
@@ -661,16 +764,31 @@ List<_Raw> _checkTimeValue(
             p.name == 'DUE' ||
             p.name == 'DTSTAMP')) {
       out.add(_Raw(RuleCodes.valueNotADate, p.line, doc.lineText(p.line),
-          '${p.name} is "$value", which is not a DATE or a DATE-TIME'));
+          '${p.name} is "$value", which is not a DATE or a DATE-TIME',
+          specSection: _secDateTime, specQuote: _quoteDateTime));
     }
     return out;
-  } else if (!dateValid(value)) {
+  } else if (!dateValidDatePart(value)) {
+    // Which half is wrong decides both the wording and the citation. A value of
+    // 20260201T250000Z names a date that exists; it is the hour that does not,
+    // and the hour is section 3.3.12's business.
     out.add(_Raw(
         RuleCodes.valueNotADate,
         p.line,
         doc.lineText(p.line),
-        '${p.name} is "$value", which has the right shape and is not a date on '
-            'any calendar'));
+        '${p.name} is "$value", whose date part ${value.substring(0, 8)} is '
+            'not a date on any calendar',
+        specSection: _secDate,
+        specQuote: _quoteDate));
+  } else if (!dateValidTimePart(value)) {
+    out.add(_Raw(
+        RuleCodes.valueNotADate,
+        p.line,
+        doc.lineText(p.line),
+        '${p.name} is "$value", whose time of day ${value.substring(9, 15)} is '
+            'not a time on any clock',
+        specSection: _secTime,
+        specQuote: _quoteTime));
   }
 
   if (p.name == 'DTSTAMP') {

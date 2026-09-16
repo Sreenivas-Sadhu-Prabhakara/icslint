@@ -127,7 +127,11 @@ const List<Rule> referenceRules = <Rule>[
     code: 'ICS-M-PROPERTY-REPEATED',
     title: 'A property the component definition allows only once appears only once.',
     tier: Tier(2),
-    specSection: '3.6.1',
+    // Section 3.6, "Calendar Components", contains the six component
+    // definitions this rule spans. Every FINDING carries the section and the
+    // sentence of the component it was actually found in; see _onceOnly in
+    // lib/domain/evaluate.dart.
+    specSection: '3.6',
     specQuote: '; The following are REQUIRED, ; but MUST NOT occur more than once.',
     ambiguity: 'Which of the repeated values is the one that counts is not stated anywhere in the file, and the two may disagree.',
     active: true,
@@ -147,8 +151,11 @@ const List<Rule> referenceRules = <Rule>[
     code: 'ICS-T-TZID-ON-UTC',
     title: 'TZID is not applied to a value already written in UTC, nor to a DATE value.',
     tier: Tier(1),
-    specSection: '3.3.5',
-    specQuote: 'The "TZID" property parameter MUST NOT be applied to DATE-TIME properties whose time values are specified in UTC.',
+    // 3.2.19, the TZID parameter's own definition, states both halves of this
+    // rule in one sentence. 3.3.5, which this row used to quote, says nothing
+    // about a DATE value.
+    specSection: '3.2.19',
+    specQuote: 'The "TZID" property parameter MUST NOT be applied to DATE properties and DATE-TIME or TIME properties whose time values are specified in UTC.',
     ambiguity: 'The value fixes one instant and the parameter names a zone for it as well, so the line gives two answers for one time and does not say which is meant.',
     active: true,
     source: Source.seed,
@@ -257,9 +264,13 @@ const List<Rule> referenceRules = <Rule>[
     code: 'ICS-T-VALUE-NOT-A-DATE',
     title: 'A DATE or DATE-TIME value names a real calendar date and a real time of day.',
     tier: Tier(1),
-    specSection: '3.3.4',
-    specQuote: 'date-month = 2DIGIT ;01-12 date-mday = 2DIGIT ;01-28, 01-29, 01-30, 01-31 ;based on month/year',
-    ambiguity: 'The value has the shape of a date and names no day on any calendar, so what it denotes is whatever the reader\'s own rounding or rejection does with it.',
+    // 3.3.5 defines DATE-TIME as a date joined to a time, which is what this
+    // rule requires. The two halves are defined elsewhere -- the date in 3.3.4,
+    // the time of day in 3.3.12 -- so each FINDING carries the section for the
+    // half the value actually broke.
+    specSection: '3.3.5',
+    specQuote: 'date-time = date "T" time ;As specified in the DATE and TIME ;value definitions',
+    ambiguity: 'The value has the shape of a date or a date and time and names no moment, so what it denotes is whatever the reader\'s own rounding or rejection does with it.',
     active: true,
     source: Source.seed,
   ),
@@ -287,8 +298,10 @@ const List<Rule> referenceRules = <Rule>[
     code: 'ICS-S-RRULE-REPEATED',
     title: 'A component carries at most one RRULE.',
     tier: Tier(3),
-    specSection: '3.6.1',
-    specQuote: '; The following is OPTIONAL, ; but SHOULD NOT occur more than once.',
+    // 3.8.5.3, the RRULE property's own definition, whose Conformance clause
+    // states the requirement once for every component this rule applies to.
+    specSection: '3.8.5.3',
+    specQuote: 'This property can be specified in recurring "VEVENT", "VTODO", and "VJOURNAL" calendar components as well as in the "STANDARD" and "DAYLIGHT" sub-components of the "VTIMEZONE" calendar component, but it SHOULD NOT be specified more than once.',
     ambiguity: 'Whether the series is the union of the rules, the first of them, or the last is not stated, so the set of occurrences is not determined by the file.',
     active: true,
     source: Source.seed,
@@ -319,7 +332,7 @@ const List<Setting> referenceSettings = <Setting>[
     key: 'max_file_bytes',
     label: 'Largest file this app will read',
     unit: 'bytes',
-    valueInt: 4000000,
+    valueInt: 2000000,
     source: Source.seed,
   ),
   Setting(

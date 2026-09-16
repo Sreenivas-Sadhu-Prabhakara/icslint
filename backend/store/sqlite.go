@@ -65,17 +65,31 @@ func parseTimestamp(s string) (time.Time, error) {
 // The three pragmas are not optional, and each one is a defect this stack has
 // already paid for somewhere:
 //
+//   - busy_timeout: a lock that is held is waited for rather than reported as a
+//     failure straight away. It is set FIRST, before the other two, because the
+//     pragmas are applied in the order they appear and setting journal_mode
+//     itself takes a lock: with busy_timeout last, two processes opening the
+//     same fresh file race on the WAL conversion and one of them fails its very
+//     first ping with SQLITE_BUSY.
 //   - foreign_keys(1): SQLite enforces no foreign key at all unless the
 //     connection asks it to, and the default is OFF. Without this the composite
 //     tenancy keys in db/migrations are decoration.
 //   - journal_mode(WAL): a reader does not block the writer, so the interface
 //     can read while a save is in flight. WAL is a property of the file, so it
 //     survives the connection that set it.
-//   - busy_timeout: a lock that is held is waited for rather than reported as a
-//     failure straight away.
+//
+// _txlock=immediate makes every explicit transaction begin as BEGIN IMMEDIATE,
+// which takes the database's write lock at BEGIN rather than at the first
+// write. That is what lets backend/store/migrate.go read the ledger and apply a
+// migration as one atomic unit: a second process starting against the same
+// fresh file waits for the first to commit and then reads a ledger that already
+// names the migration, instead of deciding to apply it too and dying on the
+// ledger's UNIQUE constraint. Every transaction this package opens is a write
+// transaction, so nothing pays for the stricter lock.
 func DSN(path string) string {
 	return "file:" + path +
-		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+		"?_txlock=immediate" +
+		"&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
 }
 
 // Open creates the database file's directory if it is missing, connects,
@@ -107,12 +121,67 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 
-	if err := db.PingContext(ctx); err != nil {
+	if err := pingWithRetry(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping %s: %w", path, err)
 	}
 	return &SQLite{db: db}, nil
 }
+
+// openBusyRetryFor is how long Open waits out a database another process is
+// still setting up. It matches the busy_timeout in DSN, so the two ways of
+// waiting for a lock give up after the same interval.
+const openBusyRetryFor = 5 * time.Second
+
+// pingWithRetry pings, and retries while the answer is SQLITE_BUSY.
+//
+// The retry is not belt-and-braces over the busy_timeout in DSN; it covers a
+// case that pragma provably cannot. The first connection to a brand-new file
+// runs PRAGMA journal_mode(WAL), which converts the file and needs the
+// database's exclusive lock, and SQLite answers that one SQLITE_BUSY straight
+// away instead of invoking the busy handler. So two processes started together
+// against a path that does not exist yet -- `find . -name '*.ics' | xargs -P4
+// -n1 <app>`, or a second instance starting while the first is coming up --
+// could have one of them fail its very first ping in a couple of milliseconds
+// with a driver error, on a database that was about to be perfectly usable.
+// Measured before this retry: 5 first-run failures in 100 concurrent
+// invocations against a fresh file.
+//
+// A ping that fails for any other reason is returned at once: a missing
+// directory or a corrupt file is not something waiting fixes.
+func pingWithRetry(ctx context.Context, db *sql.DB) error {
+	deadline := time.Now().Add(openBusyRetryFor)
+	delay := 2 * time.Millisecond
+	for {
+		err := db.PingContext(ctx)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 100*time.Millisecond {
+			delay *= 2
+		}
+	}
+}
+
+// isBusy reports whether err is SQLITE_BUSY in any of its extended forms. The
+// extended codes are the primary code in the low byte plus a reason in the high
+// bits, so the low byte is what identifies the family.
+func isBusy(err error) bool {
+	var sqlErr *sqlitedriver.Error
+	if !errors.As(err, &sqlErr) {
+		return false
+	}
+	return sqlErr.Code()&0xff == sqliteBusy
+}
+
+// sqliteBusy is SQLITE_BUSY, the primary result code for "the database file is
+// locked by another connection".
+const sqliteBusy = 5
 
 // New wraps an existing handle. Tests use it; the server uses Open.
 func New(db *sql.DB) *SQLite { return &SQLite{db: db} }

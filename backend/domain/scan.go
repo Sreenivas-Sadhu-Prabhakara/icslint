@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -208,7 +209,8 @@ func (in ScanInput) Validate() FieldErrors {
 	if in.Source == "" {
 		errs.Add("source", "there is no file content to check")
 	} else if utf8.RuneCountInString(in.Source) > MaxSourceChars {
-		errs.Add("source", "this app does not save a file longer than 2000000 characters")
+		errs.Add("source", fmt.Sprintf(
+			"this app does not save a file longer than %d characters", MaxSourceChars))
 	}
 	return errs
 }

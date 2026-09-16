@@ -228,31 +228,106 @@ var timedComponentNames = map[string]bool{
 	"VFREEBUSY": true,
 }
 
+// onceOnlyGroup is one group of properties from one component definition,
+// together with the sentence in that definition that says they may appear only
+// once, and the section that sentence is in.
+//
+// The citation belongs on the group and not on the rule row because ONE rule
+// covers six component definitions, and no single sentence in RFC 5545 states
+// the requirement for all of them. The rule row's own citation used to say
+// section 3.6.1 for every finding, so a repeated PRODID in a VCALENDAR or a
+// repeated TZID in a VTIMEZONE was reported against the Event Component's
+// definition, which says nothing about either, and quoted a sentence from it as
+// proof. A reader who opened the section found no rule the file had broken.
+type onceOnlyGroup struct {
+	// Section is the RFC 5545 section that defines this component.
+	Section string
+	// Quote is the sentence in that section, verbatim, that puts the
+	// once-only requirement on the names below. The ABNF comments are
+	// reproduced as they are written, with the leading ";" of each line kept
+	// and the line breaks squeezed to single spaces.
+	Quote string
+	// Names are the properties that sentence governs.
+	Names []string
+}
+
+// The four sentences the component definitions use. Each one is quoted from the
+// section named on the group that carries it, and governs only the names in
+// that group.
+const (
+	onceRequired = "; The following are REQUIRED, ; but MUST NOT occur more than once."
+	onceOptional = "; The following are OPTIONAL, ; but MUST NOT occur more than once."
+	onceDTStart  = "; The following is REQUIRED if the component ; appears in an " +
+		"iCalendar object that doesn't ; specify the \"METHOD\" property; otherwise, it " +
+		"; is OPTIONAL; in any case, it MUST NOT occur ; more than once."
+	onceTZID   = "; 'tzid' is REQUIRED, but MUST NOT occur more ; than once."
+	onceTZMeta = "; 'last-mod' and 'tzurl' are OPTIONAL, ; but MUST NOT occur more than once."
+)
+
 // onceOnly lists, per component, the properties RFC 5545 says MUST NOT occur
-// more than once. It is deliberately not "every property": a property that may
-// legitimately repeat (ATTENDEE, EXDATE, CATEGORIES) is absent, so a file that
-// repeats one of those is not reported.
-var onceOnly = map[string][]string{
-	"VCALENDAR": {"PRODID", "VERSION", "CALSCALE", "METHOD"},
+// more than once, grouped by the sentence that says so. It is deliberately not
+// "every property": a property that may legitimately repeat (ATTENDEE, EXDATE,
+// CATEGORIES) is absent, so a file that repeats one of those is not reported.
+//
+// DTEND and DURATION are absent from VEVENT, and DUE and DURATION from VTODO,
+// although an earlier version of this table listed them. RFC 5545 does not put
+// them under a once-only sentence: section 3.6.1 groups dtend and duration on
+// their own, under the comment "; Either 'dtend' or 'duration' MAY appear in ;
+// a 'eventprop', but 'dtend' and 'duration' ; MUST NOT occur in the same
+// 'eventprop'." -- a rule about the two appearing together, not about either
+// appearing twice. Section 3.6.2 says the same for due and duration. Reporting
+// a second DTEND as a MUST violation meant telling a developer the RFC forbids
+// something it does not, and handing them a quotation about other properties as
+// proof. The co-occurrence rule that IS stated is checked, with its own
+// citation, as ICS-T-DTEND-AND-DURATION.
+var onceOnly = map[string][]onceOnlyGroup{
+	// Section 3.6, calprops. The iCalendar object's own properties are defined
+	// in section 3.6 itself, not in any of its subsections.
+	"VCALENDAR": {
+		{Section: "3.6", Quote: onceRequired, Names: []string{"PRODID", "VERSION"}},
+		{Section: "3.6", Quote: onceOptional, Names: []string{"CALSCALE", "METHOD"}},
+	},
+	// Section 3.6.1, eventprop.
 	"VEVENT": {
-		"DTSTAMP", "UID", "DTSTART", "CLASS", "CREATED", "DESCRIPTION", "GEO",
-		"LAST-MODIFIED", "LOCATION", "ORGANIZER", "PRIORITY", "SEQUENCE",
-		"STATUS", "SUMMARY", "TRANSP", "URL", "RECURRENCE-ID", "DTEND", "DURATION",
+		{Section: "3.6.1", Quote: onceRequired, Names: []string{"DTSTAMP", "UID"}},
+		{Section: "3.6.1", Quote: onceDTStart, Names: []string{"DTSTART"}},
+		{Section: "3.6.1", Quote: onceOptional, Names: []string{
+			"CLASS", "CREATED", "DESCRIPTION", "GEO", "LAST-MODIFIED", "LOCATION",
+			"ORGANIZER", "PRIORITY", "SEQUENCE", "STATUS", "SUMMARY", "TRANSP",
+			"URL", "RECURRENCE-ID",
+		}},
 	},
+	// Section 3.6.2, todoprop.
 	"VTODO": {
-		"DTSTAMP", "UID", "CLASS", "COMPLETED", "CREATED", "DESCRIPTION", "DTSTART",
-		"GEO", "LAST-MODIFIED", "LOCATION", "ORGANIZER", "PERCENT-COMPLETE",
-		"PRIORITY", "RECURRENCE-ID", "SEQUENCE", "STATUS", "SUMMARY", "URL",
-		"DUE", "DURATION",
+		{Section: "3.6.2", Quote: onceRequired, Names: []string{"DTSTAMP", "UID"}},
+		{Section: "3.6.2", Quote: onceOptional, Names: []string{
+			"CLASS", "COMPLETED", "CREATED", "DESCRIPTION", "DTSTART", "GEO",
+			"LAST-MODIFIED", "LOCATION", "ORGANIZER", "PERCENT-COMPLETE",
+			"PRIORITY", "RECURRENCE-ID", "SEQUENCE", "STATUS", "SUMMARY", "URL",
+		}},
 	},
+	// Section 3.6.3, jourprop.
 	"VJOURNAL": {
-		"DTSTAMP", "UID", "CLASS", "CREATED", "DTSTART", "LAST-MODIFIED",
-		"ORGANIZER", "RECURRENCE-ID", "SEQUENCE", "STATUS", "SUMMARY", "URL",
+		{Section: "3.6.3", Quote: onceRequired, Names: []string{"DTSTAMP", "UID"}},
+		{Section: "3.6.3", Quote: onceOptional, Names: []string{
+			"CLASS", "CREATED", "DTSTART", "LAST-MODIFIED", "ORGANIZER",
+			"RECURRENCE-ID", "SEQUENCE", "STATUS", "SUMMARY", "URL",
+		}},
 	},
+	// Section 3.6.4, freebusyprop. DTEND IS once-only here: unlike eventprop,
+	// freebusyprop lists it under the OPTIONAL-but-once sentence.
 	"VFREEBUSY": {
-		"DTSTAMP", "UID", "CONTACT", "DTSTART", "DTEND", "ORGANIZER", "URL",
+		{Section: "3.6.4", Quote: onceRequired, Names: []string{"DTSTAMP", "UID"}},
+		{Section: "3.6.4", Quote: onceOptional, Names: []string{
+			"CONTACT", "DTSTART", "DTEND", "ORGANIZER", "URL",
+		}},
 	},
-	"VTIMEZONE": {"TZID", "LAST-MODIFIED", "TZURL"},
+	// Section 3.6.5, timezonec. TZID has a sentence of its own, worded
+	// differently from every other component's.
+	"VTIMEZONE": {
+		{Section: "3.6.5", Quote: onceTZID, Names: []string{"TZID"}},
+		{Section: "3.6.5", Quote: onceTZMeta, Names: []string{"LAST-MODIFIED", "TZURL"}},
+	},
 }
 
 // timeBearingProperties are the properties whose value is a date or a date-time,

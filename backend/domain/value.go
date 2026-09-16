@@ -81,16 +81,34 @@ func ClassifyTime(value string) TimeForm {
 //
 // This is the semantic check the shape check above cannot make: 20261301 has
 // exactly the right shape and there is no thirteenth month.
+//
+// It is the conjunction of the two halves below, which are separate because the
+// two halves are separate in RFC 5545 as well: the date part is section 3.3.4's
+// and the time part is section 3.3.12's, and a finding has to say which of them
+// the value broke and quote that one.
 func DateValid(value string) bool {
+	return dateValidDatePart(value) && dateValidTimePart(value)
+}
+
+// dateValidDatePart reports whether the leading eight digits name a real
+// calendar date. Section 3.3.4: "date-month = 2DIGIT ;01-12", "date-mday =
+// 2DIGIT ;01-28, 01-29, 01-30, 01-31 ;based on month/year".
+func dateValidDatePart(value string) bool {
+	v := strings.TrimSpace(value)
+	if ClassifyTime(v) == FormUnknown {
+		return false
+	}
+	_, err := NewDate(atoi(v[0:4]), atoi(v[4:6]), atoi(v[6:8]))
+	return err == nil
+}
+
+// dateValidTimePart reports whether the time of day is a real one. A DATE has
+// no time part, so it passes. Section 3.3.12: "time-hour = 2DIGIT ;00-23",
+// "time-minute = 2DIGIT ;00-59", "time-second = 2DIGIT ;00-60".
+func dateValidTimePart(value string) bool {
 	v := strings.TrimSpace(value)
 	form := ClassifyTime(v)
 	if form == FormUnknown {
-		return false
-	}
-	year := atoi(v[0:4])
-	month := atoi(v[4:6])
-	day := atoi(v[6:8])
-	if _, err := NewDate(year, month, day); err != nil {
 		return false
 	}
 	if !form.IsDateTime() {

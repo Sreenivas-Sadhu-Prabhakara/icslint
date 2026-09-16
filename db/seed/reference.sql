@@ -174,7 +174,18 @@ ON CONFLICT (profile_id, code) DO UPDATE
  WHERE lint_rule.source = 'seed';
 
 INSERT INTO lint_rule (profile_id, code, title, tier, spec_section, spec_quote, ambiguity, source)
-VALUES (1, 'ICS-M-PROPERTY-REPEATED', 'A property the component definition allows only once appears only once.', 2, '3.6.1',
+-- Section 3.6 is "Calendar Components", the section that contains the six
+-- component definitions this rule spans: 3.6 itself for VCALENDAR's own
+-- properties, and 3.6.1 to 3.6.5 for VEVENT, VTODO, VJOURNAL, VFREEBUSY and
+-- VTIMEZONE. The sentence quoted here is the one in 3.6. Every FINDING carries
+-- the section and the sentence of the component it was actually found in --
+-- backend/domain/document.go holds that table -- because no one sentence in the
+-- specification states this requirement for all six. This row used to say
+-- '3.6.1' for every one of them, so a repeated PRODID in a VCALENDAR or a
+-- repeated TZID in a VTIMEZONE was reported against the Event Component's
+-- definition, which mentions neither property, with a sentence from it quoted
+-- as proof.
+VALUES (1, 'ICS-M-PROPERTY-REPEATED', 'A property the component definition allows only once appears only once.', 2, '3.6',
         '; The following are REQUIRED, ; but MUST NOT occur more than once.',
         'Which of the repeated values is the one that counts is not stated anywhere in the file, and the two may disagree.', 'seed')
 ON CONFLICT (profile_id, code) DO UPDATE
@@ -198,8 +209,13 @@ ON CONFLICT (profile_id, code) DO UPDATE
  WHERE lint_rule.source = 'seed';
 
 INSERT INTO lint_rule (profile_id, code, title, tier, spec_section, spec_quote, ambiguity, source)
-VALUES (1, 'ICS-T-TZID-ON-UTC', 'TZID is not applied to a value already written in UTC, nor to a DATE value.', 1, '3.3.5',
-        'The "TZID" property parameter MUST NOT be applied to DATE-TIME properties whose time values are specified in UTC.',
+-- Cited from 3.2.19, the TZID parameter's own definition, whose sentence covers
+-- both halves of this rule in one. The row used to quote 3.3.5, which prohibits
+-- TZID on a DATE-TIME in UTC and says nothing whatever about a DATE value -- so
+-- every finding about a DATE shipped with a citation that did not contain the
+-- requirement it was offered as proof of.
+VALUES (1, 'ICS-T-TZID-ON-UTC', 'TZID is not applied to a value already written in UTC, nor to a DATE value.', 1, '3.2.19',
+        'The "TZID" property parameter MUST NOT be applied to DATE properties and DATE-TIME or TIME properties whose time values are specified in UTC.',
         'The value fixes one instant and the parameter names a zone for it as well, so the line gives two answers for one time and does not say which is meant.', 'seed')
 ON CONFLICT (profile_id, code) DO UPDATE
    SET title        = EXCLUDED.title,
@@ -330,9 +346,15 @@ ON CONFLICT (profile_id, code) DO UPDATE
  WHERE lint_rule.source = 'seed';
 
 INSERT INTO lint_rule (profile_id, code, title, tier, spec_section, spec_quote, ambiguity, source)
-VALUES (1, 'ICS-T-VALUE-NOT-A-DATE', 'A DATE or DATE-TIME value names a real calendar date and a real time of day.', 1, '3.3.4',
-        'date-month = 2DIGIT ;01-12 date-mday = 2DIGIT ;01-28, 01-29, 01-30, 01-31 ;based on month/year',
-        'The value has the shape of a date and names no day on any calendar, so what it denotes is whatever the reader''s own rounding or rejection does with it.', 'seed')
+-- Section 3.3.5 defines DATE-TIME as a date joined to a time, which is what
+-- this rule requires a value to be. The two halves are defined elsewhere -- the
+-- date in 3.3.4, the time of day in 3.3.12 -- so each FINDING carries the
+-- section for the half the value actually broke. This row used to cite 3.3.4
+-- for all three faults, which meant an hour of 25 was reported against an ABNF
+-- about months and days of the month that says nothing about hours.
+VALUES (1, 'ICS-T-VALUE-NOT-A-DATE', 'A DATE or DATE-TIME value names a real calendar date and a real time of day.', 1, '3.3.5',
+        'date-time = date "T" time ;As specified in the DATE and TIME ;value definitions',
+        'The value has the shape of a date or a date and time and names no moment, so what it denotes is whatever the reader''s own rounding or rejection does with it.', 'seed')
 ON CONFLICT (profile_id, code) DO UPDATE
    SET title        = EXCLUDED.title,
        tier         = EXCLUDED.tier,
@@ -366,8 +388,12 @@ ON CONFLICT (profile_id, code) DO UPDATE
  WHERE lint_rule.source = 'seed';
 
 INSERT INTO lint_rule (profile_id, code, title, tier, spec_section, spec_quote, ambiguity, source)
-VALUES (1, 'ICS-S-RRULE-REPEATED', 'A component carries at most one RRULE.', 3, '3.6.1',
-        '; The following is OPTIONAL, ; but SHOULD NOT occur more than once.',
+-- Cited from 3.8.5.3, the RRULE property's own definition, whose Conformance
+-- clause states the requirement once for every component this rule is applied
+-- to. The row used to cite 3.6.1, the Event Component, which left a repeated
+-- RRULE in a VTODO or a VJOURNAL quoting a section that does not govern it.
+VALUES (1, 'ICS-S-RRULE-REPEATED', 'A component carries at most one RRULE.', 3, '3.8.5.3',
+        'This property can be specified in recurring "VEVENT", "VTODO", and "VJOURNAL" calendar components as well as in the "STANDARD" and "DAYLIGHT" sub-components of the "VTIMEZONE" calendar component, but it SHOULD NOT be specified more than once.',
         'Whether the series is the union of the rules, the first of them, or the last is not stated, so the set of occurrences is not determined by the file.', 'seed')
 ON CONFLICT (profile_id, code) DO UPDATE
    SET title        = EXCLUDED.title,
@@ -398,7 +424,7 @@ ON CONFLICT (profile_id, setting_key) DO UPDATE
  WHERE lint_setting.source = 'seed';
 
 INSERT INTO lint_setting (profile_id, setting_key, label, unit, value_int, source)
-VALUES (1, 'max_file_bytes', 'Largest file this app will read', 'bytes', 4000000, 'seed')
+VALUES (1, 'max_file_bytes', 'Largest file this app will read', 'bytes', 2000000, 'seed')
 ON CONFLICT (profile_id, setting_key) DO UPDATE
    SET label     = EXCLUDED.label,
        unit      = EXCLUDED.unit,

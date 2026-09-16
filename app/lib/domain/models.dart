@@ -203,9 +203,21 @@ const String settingMaxFindings = 'max_findings_per_report';
 const String settingMaxFileBytes = 'max_file_bytes';
 const String settingExcerptChars = 'excerpt_chars';
 
+/// The longest file this app will save, matching
+/// `domain.MaxSourceChars` and the `scan_report.source_text` column's CHECK in
+/// db/migrations/0001_init.sql. All three have to name the same figure.
+const int maxSourceChars = 2000000;
+
 /// Fallback values, used only when a row is missing.
 const int defaultMaxFindings = 500;
-const int defaultMaxFileBytes = 4000000;
+
+/// [maxSourceChars], deliberately, and the two must stay equal. This is the
+/// size of a file the app will READ, and [maxSourceChars] the length of one it
+/// will SAVE. When this was the larger of the two, a file between the two
+/// figures was read, reported on in full, and then refused at the save with a
+/// limit the settings screen and the published explainer had both said was
+/// 4000000 bytes. A limit a user is shown has to be one the app can honour.
+const int defaultMaxFileBytes = maxSourceChars;
 const int defaultExcerptChars = 120;
 
 /// One operational default. Like [Rule] it is reference-seeded, so it carries

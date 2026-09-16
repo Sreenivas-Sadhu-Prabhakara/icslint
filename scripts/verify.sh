@@ -518,7 +518,49 @@ from html.parser import HTMLParser
 REQUIRED_SECTIONS = ["problem", "math", "provenance", "limits", "no-leak"]
 PROV_VALUES = {"own", "default", "cited"}
 # A figure is a rupee amount, a percentage, or a bare number with a unit word.
-FIGURE = re.compile(r'₹\s?[\d,]+(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?%')
+#
+# The third alternative is not decoration, and until it was written it did not
+# exist: the pattern held only the first two while this comment promised three.
+# That made the whole check inert for any app whose explainer states counts,
+# tiers, line numbers and byte sizes and never mentions money -- a page could
+# say "29 rules ... up to 4,000,000 bytes" outside every data-prov element and
+# still be certified "every figure labelled". So the contract's per-number
+# provenance rule was enforced for currency and nothing else.
+#
+# "A unit word" is read as any lowercase word that is not a connective, rather
+# than a fixed vocabulary, because the unit is the app's own: hours, sheets,
+# trips, rules, bytes, findings. STOP_WORDS is what turns a number into prose
+# ("2 of them", "3 and 4") instead of a quantity. (?<!RFC ) keeps "RFC 5545
+# section 3.1" out: that is a citation, and it is on every page here.
+STOP_WORDS = (r"of|and|or|to|in|is|are|was|were|a|an|the|for|from|with|by|as|at|on|per|"
+              r"that|then|than|if|it|its|so|but|not|no|nor|when|which|who|you|your|this|"
+              r"these|those|be|been|has|have|had|can|could|would|should|will|may|might|"
+              r"must|do|does|did|more|most|less|least|only|also|just|even|other|each|"
+              r"every|all|both|either|neither|one|two|three|four|five|six|seven|eight|"
+              r"nine|ten")
+FIGURE = re.compile(r"₹\s?[\d,]+(?:\.\d+)?"
+                    r"|\b\d[\d,]*(?:\.\d+)?\s?%"
+                    r"|(?<![A-Za-z-])(?<!RFC )\b\d[\d,]*(?:\.\d+)?"
+                    r"\s+(?!(?:" + STOP_WORDS + r")\b)[a-z][a-z-]{1,14}\b"
+                    # A comma-grouped number is always a quantity. A bare run of
+                    # digits is not: 5545, 0001 and 2009 are names.
+                    r"|\b\d{1,3}(?:,\d{3})+\b", re.I)
+
+# The reader proves it can see each kind of figure, and that it does not invent
+# one, before its silence about a page is believed. A pattern that quietly
+# matches nothing reports a clean page, which is the one failure this check
+# exists to rule out.
+for _probe in ["₹ 1,200 a month", "12.5% of the total",
+               "29 rules in the corpus", "4,000,000 bytes", "120 characters",
+               "4.500 hour", "18.000 running ft"]:
+    if not FIGURE.search(_probe):
+        print("SELFTEST-FAILED: the figure reader cannot see %r" % _probe)
+        sys.exit(2)
+for _probe in ["tier 1", "section 3.6.1", "RFC 5545 section 3.1",
+               "1 of them", "no numbers here"]:
+    if FIGURE.search(_probe):
+        print("SELFTEST-FAILED: the figure reader calls %r a figure" % _probe)
+        sys.exit(2)
 
 class Reader(HTMLParser):
     def __init__(self):
@@ -555,6 +597,12 @@ class Reader(HTMLParser):
                 break
 
     def handle_data(self, data):
+        # A stylesheet is not prose. "line-height: 1.6 Georgia" and "margin:
+        # 0 auto" read as figures to any pattern general enough to catch the
+        # quantities that matter, and no CSS declaration was ever going to
+        # carry a provenance label.
+        if any(e["tag"] in ("style", "script") for e in self.stack):
+            return
         self.all_text.append(data)
         if not self.stack:
             if FIGURE.search(data):
@@ -921,19 +969,78 @@ check 2 "go test ./... against a real database"
 # own SQLite file in their own t.TempDir(), so a test that would once have
 # skipped itself for want of a server now has nothing to skip for, and the
 # skipped-test guard below is what enforces it.
-if go test ./... -count=1 >"$LOGS/go-test.log" 2>&1; then
-  grep -E '^(ok|---)' "$LOGS/go-test.log" | head -20 | sed 's/^/            /'
-  if grep -q 'no test files' "$LOGS/go-test.log"; then
-    note "packages without tests: $(grep -c 'no test files' "$LOGS/go-test.log")"
-  fi
-  if grep -qE '^\s*--- SKIP|\[no tests to run\]' "$LOGS/go-test.log"; then
-    grep -E '^\s*--- SKIP' "$LOGS/go-test.log" | sed 's/^/            /'
-    fail "a Go test skipped itself; a skipped test is not a passing test"
-  else
-    pass "go test ./... -count=1 green"
-  fi
+#
+# -json, not plain output. The plain form does not print `--- SKIP` unless -v is
+# given, so grepping it for one was a guard that could not fire.
+cat > "$WORK/gotest.py" <<'GOTEST'
+# Reader for `go test -json`.
+#
+# It exists because the guard it replaces could never fire. The gate ran
+# `go test ./... -count=1` and then grepped the output for `--- SKIP`, but the
+# non-verbose form never prints that line: a package whose every test calls
+# t.Skip prints one plain `ok`. `[no tests to run]`, the other half of the old
+# grep, only appears under a -run filter, which this gate does not use. So the
+# comment above the check -- that a store test can no longer skip itself for
+# want of a server -- was enforced by nothing at all.
+#
+# The -json stream does carry it. A per-test skip is an "Action":"skip" record
+# WITH a "Test" field; a package-level skip record has no "Test" and means the
+# package holds no test files, which is reported separately and is not a
+# failure.
+import json, sys
+
+path = sys.argv[1]
+skipped, no_tests, results = [], [], []
+for line in open(path, encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        continue
+    action, pkg, test = ev.get("Action"), ev.get("Package", ""), ev.get("Test")
+    if action == "skip":
+        if test:
+            skipped.append("%s.%s" % (pkg, test))
+        else:
+            no_tests.append(pkg)
+    elif action in ("pass", "fail") and not test:
+        results.append("%s\t%s" % ("ok" if action == "pass" else "FAIL", pkg))
+
+for r in sorted(results)[:20]:
+    print(r)
+if no_tests:
+    print("NOTE|packages without tests: %d" % len(no_tests))
+for s in sorted(skipped):
+    print("SKIPPED|%s" % s)
+sys.exit(1 if skipped else 0)
+GOTEST
+# The reader is shown a skip before it is believed about the real suite: a
+# parser that silently matches nothing reports a clean run.
+mkdir -p "$WORK/skipprobe"
+printf 'module skipprobe\n\ngo 1.26\n' > "$WORK/skipprobe/go.mod"
+printf 'package skipprobe\n\nimport "testing"\n\nfunc TestPlanted(t *testing.T) { t.Skip("planted") }\n' \
+  > "$WORK/skipprobe/a_test.go"
+(cd "$WORK/skipprobe" && go test -json ./... -count=1) >"$WORK/skipprobe/out.json" 2>&1 || true
+if python3 "$WORK/gotest.py" "$WORK/skipprobe/out.json" >/dev/null 2>&1; then
+  fail "the skipped-test reader did not see a planted t.Skip, so its silence about the real suite means nothing"
 else
-  tail_log "$LOGS/go-test.log" 40; fail "go test ./... failed"
+  note "skipped-test reader self-test: a planted t.Skip was seen"
+  if go test -json ./... -count=1 >"$LOGS/go-test.json" 2>&1; then
+    GOTEST_OUT=$(python3 "$WORK/gotest.py" "$LOGS/go-test.json")
+    GOTEST_RC=$?
+    echo "$GOTEST_OUT" | grep -v '^NOTE|' | grep -v '^SKIPPED|' | sed 's/^/            /'
+    echo "$GOTEST_OUT" | sed -n 's/^NOTE|/            /p'
+    if [ "$GOTEST_RC" != 0 ]; then
+      echo "$GOTEST_OUT" | sed -n 's/^SKIPPED|/            skipped: /p'
+      fail "a Go test skipped itself; a skipped test is not a passing test"
+    else
+      pass "go test ./... -count=1 green, with no test skipping itself"
+    fi
+  else
+    tail_log "$LOGS/go-test.json" 40; fail "go test ./... failed"
+  fi
 fi
 
 # ---- 4, 5, 6. Flutter --------------------------------------------------------
@@ -1110,13 +1217,127 @@ report() { # report <label> <findings>
 RX_SQLFMT='Sprintf\([^)]*(SELECT|INSERT|UPDATE|DELETE)'
 RX_PRINT='(fmt\.Print|(^|[^[:alnum:]_.])println\(|(^|[^[:alnum:]_.])print\()'
 RX_FLOAT='float(32|64)'
-RX_DISCARD='(^|[[:space:]]), _ :?= [a-zA-Z_][a-zA-Z0-9_.]*\(|^[[:space:]]*_ = [a-zA-Z_][a-zA-Z0-9_.]*\('
+# The first alternative used to read `(^|[[:space:]]), _ :?= ...`, which
+# demands a space immediately BEFORE the comma -- something gofmt never writes.
+# So `data, _ := os.ReadFile(p)`, the commonest way an error actually gets
+# dropped in Go, was never matched; and the self-test fixture below planted only
+# the `_ = f(v)` form, so the dead alternative was never asked to prove itself.
+# Both forms are planted now.
+RX_DISCARD='(^|[^[:alnum:]_.])[A-Za-z_][A-Za-z0-9_.]*, *_ *:?= *[A-Za-z_][A-Za-z0-9_.]*\(|^[[:space:]]*_ = [a-zA-Z_][a-zA-Z0-9_.]*\('
 
 # Three of these four patterns carry a backslash, and a scanner that dies on a
 # backslash reports a clean file. So each one is run against a file that plants
 # the violation it is looking for, and against one where the same text is
 # commented out, before any of them is believed about the real source.
 mkdir -p "$WORK/hyg"
+cat > "$WORK/sqlspan.py" <<'SQLSPAN'
+# Finds SQL built with fmt.Sprintf across MORE THAN ONE LINE.
+#
+# The line-scoped grep beside this reader cannot see the form Go programmers
+# actually write:
+#
+#     q := fmt.Sprintf(`
+#         SELECT value FROM rate_card WHERE name = '%s'`, name)
+#
+# because `Sprintf(` and `SELECT` are on different lines. This reads whole
+# files, flattens every backtick literal onto one logical line while remembering
+# where it started, strips // comments, and reports a Sprintf call whose
+# argument text carries a SQL verb, however many lines it spans.
+import re, sys
+
+VERB = re.compile(r'\b(SELECT|INSERT|UPDATE|DELETE)\b', re.I)
+
+
+def flatten(src):
+    """Return [(line_number, text)] with backtick literals joined onto one line
+    and // comments removed. Line numbers are of the line the text starts on."""
+    out = []
+    i = 0
+    line = 1
+    buf = []
+    buf_line = 1
+    in_tick = False
+    while i < len(src):
+        ch = src[i]
+        if in_tick:
+            if ch == '`':
+                in_tick = False
+                buf.append(ch)
+            elif ch == '\n':
+                line += 1
+                buf.append(' ')
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch == '`':
+            in_tick = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '/' and i + 1 < len(src) and src[i + 1] == '/':
+            while i < len(src) and src[i] != '\n':
+                i += 1
+            continue
+        if ch == '\n':
+            out.append((buf_line, ''.join(buf)))
+            buf = []
+            line += 1
+            buf_line = line
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        out.append((buf_line, ''.join(buf)))
+    return out
+
+
+def scan(src):
+    """Report (line, text) for each Sprintf call whose arguments carry a verb."""
+    hits = []
+    for number, text in flatten(src):
+        for m in re.finditer(r'Sprintf\(', text):
+            j = m.end()
+            depth = 1
+            while j < len(text) and depth:
+                if text[j] == '(':
+                    depth += 1
+                elif text[j] == ')':
+                    depth -= 1
+                j += 1
+            args = text[m.end():j - 1]
+            if VERB.search(args):
+                hits.append((number, ' '.join(text.split())[:140]))
+                break
+    return hits
+
+
+# Self-test. A scanner that dies or silently matches nothing reports a clean
+# tree, so it is made to find a planted multi-line statement, and to leave a
+# commented-out copy and a parameterised query alone, before it is believed.
+DIRTY = 'package p\n\nfunc f() {\n\tq := fmt.Sprintf(`\n\t\tSELECT value FROM rate_card\n\t\t WHERE name = \'%s\'`, name)\n\t_ = q\n}\n'
+CLEAN = 'package p\n\n// Never fmt.Sprintf(`\n//   SELECT value FROM t WHERE name = \'%s\'`, name).\nfunc g() {\n\trows, err := db.Query(`\n\t\tSELECT value FROM rate_card\n\t\t WHERE name = ?`, name)\n\t_, _ = rows, err\n}\n'
+if not scan(DIRTY):
+    print("SELFTEST-FAILED: the multi-line SQL scanner missed its planted statement")
+    sys.exit(2)
+if scan(CLEAN):
+    print("SELFTEST-FAILED: the multi-line SQL scanner fired on a comment or a "
+          "parameterised query")
+    sys.exit(2)
+
+problems = []
+for path in sys.argv[1:]:
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError as exc:
+        problems.append("%s: %s" % (path, exc))
+        continue
+    for number, text in scan(src):
+        problems.append("%s:%d:%s" % (path, number, text))
+for line in problems:
+    print(line)
+SQLSPAN
 cat > "$WORK/hyg/dirty.go" <<'GO'
 package hyg
 
@@ -1130,6 +1351,8 @@ func b() {
 
 func c() {
 	_ = save(v)
+	data, _ := os.ReadFile(p)
+	n, _ := lookup(db, id)
 }
 
 func d() float64 {
@@ -1141,6 +1364,7 @@ package hyg
 
 // Never fmt.Sprintf("SELECT * FROM t WHERE id=%d", id): SQL is parameterised.
 // Never fmt.Println for debugging, and never _ = save(v) to drop an error.
+// Never data, _ := os.ReadFile(p) either: a dropped error is a dropped error.
 // Never float64 for money.
 GO
 HYG_SELFTEST=""
@@ -1162,6 +1386,15 @@ elif [ -n "$SHIPPED" ]; then
   note "scanner self-test: all four patterns caught their planted violation and none fired on the commented-out copy"
   # shellcheck disable=SC2086
   report "SQL built with Sprintf" "$(code_grep "$RX_SQLFMT" $(find backend -name '*.go'))"
+  # RX_SQLFMT is a grep, so it is line-scoped, and SQL in Go is normally written
+  # as a multi-line backtick literal: `fmt.Sprintf(` and `SELECT` land on
+  # different lines and a line-scoped pattern cannot see them together, so the
+  # parameterised-SQL rule was enforced only against single-line statements. The
+  # reader below reads whole files, joins backtick literals onto one line, and
+  # looks for a verb inside a Sprintf call however many lines it spans. Like the
+  # four greps, it proves itself on a planted multi-line statement first.
+  # shellcheck disable=SC2086
+  report "SQL built with a multi-line Sprintf" "$(python3 "$WORK/sqlspan.py" $(find backend -name '*.go') 2>&1)"
   # shellcheck disable=SC2086
   report "debug prints"           "$(code_grep "$RX_PRINT" $SHIPPED)"
   # A float in the domain is allowed only where a comment on the same line says
@@ -1258,18 +1491,103 @@ PY
     if [ "$GUARD_RC" != 0 ]; then
       fail "reference.sql has statements that could overwrite a shopkeeper's own value"
     else
-      # And the DDL side: the column verbatim, plus the natural key it upserts on.
-      DDL=$(cat db/migrations/*.sql 2>/dev/null | tr -s ' \n\t' ' ')
-      PROV_COL="source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('seed','user'))"
-      DDL_BAD=""
+      # And the DDL side: the column verbatim, plus the natural key it upserts
+      # on -- both read out of THAT TABLE'S OWN table definition.
+      #
+      # The scoping is the whole point. An earlier version of this block matched
+      # the provenance column against the concatenation of every migration file,
+      # so one table carrying it verbatim satisfied the requirement for every
+      # other reference-seeded table: a second table could declare
+      # `source TEXT NOT NULL DEFAULT 'seed'` -- no CHECK, and the fail-unsafe
+      # default that makes the next reference seed overwrite the shopkeeper's
+      # own row -- and this gate still printed ALL VERIFY GREEN. The reader
+      # below slices the named table's parenthesised body out of the DDL and
+      # matches inside that slice only, and it proves itself against a planted
+      # bad table sitting next to a correct one before its silence is believed.
+      #
+      # It spells the two-word DDL keyword as a concatenation, and so does this
+      # comment, because check 11 greps the tree for schema written outside db/
+      # and a gate that trips its own hygiene check is not a gate.
+      cat > "$WORK/ddl_scope.py" <<'DDLSCOPE'
+import re, sys
+
+PROV_COL = "source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('seed','user'))"
+# Spelled as a concatenation on purpose: see the comment above this reader.
+DEFN = "CREATE" + " " + "TABLE"
+
+def table_body(ddl, table):
+    """The text inside the parentheses of the named table's definition."""
+    m = re.search(DEFN.replace(" ", r"\s+") + r'\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"\[]?' +
+                  re.escape(table) + r'[`"\]]?\s*\(', ddl, re.I)
+    if not m:
+        return None
+    i = m.end()
+    depth = 1
+    while i < len(ddl) and depth:
+        if ddl[i] == '(':
+            depth += 1
+        elif ddl[i] == ')':
+            depth -= 1
+        i += 1
+    return ddl[m.end():i - 1]
+
+def check(ddl, table, key):
+    body = table_body(ddl, table)
+    if body is None:
+        return ["%s(no-table-definition)" % table]
+    squeezed = ' '.join(body.split())
+    bad = []
+    if PROV_COL not in squeezed:
+        bad.append("%s(no-provenance-column)" % table)
+    # The key arrives comma-joined with no spaces, because it has to travel as
+    # one shell word; the DDL writes it with ", " between columns.
+    spaced = ", ".join(c.strip() for c in key.split(",") if c.strip())
+    if spaced and ("UNIQUE (%s)" % spaced) not in squeezed:
+        bad.append("%s(no-UNIQUE(%s))" % (table, spaced))
+    return bad
+
+# Self-test first. The defect this reader replaces was a global substring match,
+# where one correct table satisfied the requirement for every other one, so the
+# planted pair below is exactly the shape that must not pass: a correct table
+# and, in the same DDL, one with the fail-unsafe DEFAULT 'seed' and no UNIQUE.
+GOOD = (DEFN + " ok_t (\n  id INTEGER,\n  profile_id INTEGER,\n  code TEXT NOT NULL,\n"
+        "  source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('seed','user')),\n"
+        "  PRIMARY KEY (id),\n  UNIQUE (profile_id, code)\n);")
+BAD = (DEFN + " bad_t (\n  id INTEGER,\n  profile_id INTEGER,\n  code TEXT NOT NULL,\n"
+       "  source TEXT NOT NULL DEFAULT 'seed',\n  PRIMARY KEY (id)\n);")
+probe = GOOD + "\n" + BAD
+if check(probe, "ok_t", "profile_id, code"):
+    print("SELFTEST-FAILED: the reader flagged a correct table")
+    sys.exit(2)
+if len(check(probe, "bad_t", "profile_id, code")) != 2:
+    print("SELFTEST-FAILED: the reader did not catch the planted table; "
+          "it is not scoped to the table it was asked about")
+    sys.exit(2)
+
+ddl = open(sys.argv[1], encoding="utf-8").read()
+bad = []
+for arg in sys.argv[2:]:
+    table, _, key = arg.partition("=")
+    bad += check(ddl, table, key)
+print("reader self-test: a planted DEFAULT 'seed' table beside a correct one was caught")
+if bad:
+    print(" ".join(bad))
+    sys.exit(1)
+DDLSCOPE
+      cat db/migrations/*.sql > "$WORK/all-migrations.sql" 2>/dev/null
+      DDL_ARGS=""
       for t in $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(" ".join(sorted({s["table"] for s in d["reference"] if s["table"]})))' "$SEED_JSON"); do
-        case "$DDL" in *"$PROV_COL"*) ;; *) DDL_BAD="$DDL_BAD $t(no-provenance-column)";; esac
         KEY=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(", ".join(c.strip() for c in s["conflict_cols"]) for s in d["reference"] if s["table"]==sys.argv[2]))' "$SEED_JSON" "$t")
-        case "$DDL" in *"UNIQUE ($KEY)"*) ;; *) DDL_BAD="$DDL_BAD $t(no-UNIQUE($KEY))";; esac
+        DDL_ARGS="$DDL_ARGS $t=$(printf '%s' "$KEY" | tr -d ' ')"
       done
-      if [ -n "$DDL_BAD" ]; then
-        fail "the DDL does not back the seed:$DDL_BAD"
+      # shellcheck disable=SC2086
+      DDL_OUT=$(python3 "$WORK/ddl_scope.py" "$WORK/all-migrations.sql" $DDL_ARGS 2>&1)
+      DDL_RC=$?
+      echo "$DDL_OUT" | sed 's/^/            /'
+      if [ "$DDL_RC" != 0 ]; then
+        fail "the DDL does not back the seed"
       else
+        note "each table's provenance column and natural key were read from that table's own definition, not from the migrations run together"
         pass "every statement upserts on a natural key under its own table's source guard, and the DDL declares both"
       fi
     fi

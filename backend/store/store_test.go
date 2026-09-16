@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -990,7 +991,7 @@ func TestStore_ARefusalToSaveWhatIsNotAWholeReport(t *testing.T) {
 
 	lf := strings.ReplaceAll(validICS(), "\r\n", "\n")
 	truncated := domain.Evaluate(lf, "f.ics", corpus,
-		domain.LintSettings{MaxFindings: 2, MaxFileBytes: 4000000, ExcerptChars: 120})
+		domain.LintSettings{MaxFindings: 2, MaxFileBytes: domain.DefaultMaxFileBytes, ExcerptChars: 120})
 	if !truncated.Truncated {
 		t.Fatal("the fixture was not truncated, so this half proves nothing")
 	}
@@ -1208,5 +1209,138 @@ func TestStore_RetiringARuleStopsTheFindingsItExplained(t *testing.T) {
 	}
 	if after.RulesConsidered != before.RulesConsidered-1 {
 		t.Errorf("the active count went from %d to %d", before.RulesConsidered, after.RulesConsidered)
+	}
+}
+
+// --- the citations the shipped corpus carries -------------------------------
+//
+// backend/domain's tests run against a synthetic corpus, so they can prove that
+// a DETECTOR supplies the right citation but not what db/seed/reference.sql
+// says. These read the real seeded rows, which is where the two rules whose
+// citation comes from the corpus row rather than the detector are settled.
+
+func ruleFromSeed(t *testing.T, code string) domain.Rule {
+	t.Helper()
+	st := seeded(t)
+	rules, err := st.ListRules(context.Background(), profileOne, true)
+	if err != nil {
+		t.Fatalf("list rules: %v", err)
+	}
+	for _, r := range rules {
+		if r.Code == code {
+			return r
+		}
+	}
+	t.Fatalf("the reference seed carries no rule %s", code)
+	return domain.Rule{}
+}
+
+// ICS-T-TZID-ON-UTC asserts two prohibitions: TZID on a UTC value and TZID on a
+// DATE value. Section 3.3.5 states only the first. The sentence that covers
+// both is in section 3.2.19, the TZID parameter's own definition, so a finding
+// about a DATE value quoted a citation that did not contain the requirement it
+// was offered as proof of.
+func TestReferenceSeed_TZIDOnUTCQuotesASentenceThatCoversBothHalves(t *testing.T) {
+	r := ruleFromSeed(t, "ICS-T-TZID-ON-UTC")
+	if r.SpecSection != "3.2.19" {
+		t.Errorf("spec_section = %q, want 3.2.19", r.SpecSection)
+	}
+	if !strings.Contains(r.SpecQuote, "DATE properties") {
+		t.Errorf("spec_quote = %q; the rule's title prohibits TZID on a DATE, so "+
+			"the sentence quoted has to prohibit it", r.SpecQuote)
+	}
+	if !strings.Contains(r.SpecQuote, "specified in UTC") {
+		t.Errorf("spec_quote = %q; the rule's title also prohibits TZID on a UTC "+
+			"value", r.SpecQuote)
+	}
+}
+
+// ICS-S-RRULE-REPEATED is applied to VEVENT, VTODO and VJOURNAL. It used to
+// cite 3.6.1, the Event Component, which does not govern the other two.
+// Section 3.8.5.3 states the requirement once for all of them.
+func TestReferenceSeed_RRULERepeatedCitesTheRRULEDefinition(t *testing.T) {
+	r := ruleFromSeed(t, "ICS-S-RRULE-REPEATED")
+	if r.SpecSection != "3.8.5.3" {
+		t.Errorf("spec_section = %q, want 3.8.5.3 (the RRULE property)", r.SpecSection)
+	}
+	for _, name := range []string{"VEVENT", "VTODO", "VJOURNAL"} {
+		if !strings.Contains(r.SpecQuote, name) {
+			t.Errorf("spec_quote = %q does not name %s, which this rule is "+
+				"applied to", r.SpecQuote, name)
+		}
+	}
+	if !strings.Contains(r.SpecQuote, "SHOULD NOT be specified more than once") {
+		t.Errorf("spec_quote = %q does not state the requirement", r.SpecQuote)
+	}
+}
+
+// The reference seed ships the read limit. It must not promise a size the save
+// path cannot accept.
+func TestReferenceSeed_TheSeededReadLimitIsOneTheSavePathCanHonour(t *testing.T) {
+	st := seeded(t)
+	settings, err := st.ListSettings(context.Background(), profileOne)
+	if err != nil {
+		t.Fatalf("list settings: %v", err)
+	}
+	resolved := domain.LintSettingsFrom(settings)
+	if resolved.MaxFileBytes > domain.MaxSourceChars {
+		t.Errorf("the seed ships max_file_bytes = %d, but a report on a file "+
+			"longer than %d characters can never be saved",
+			resolved.MaxFileBytes, domain.MaxSourceChars)
+	}
+}
+
+// Two processes starting against the same brand-new file both migrate it. The
+// check that decides whether a migration is needed and the act of applying it
+// have to be one transaction, or both decide to apply 0001 and the loser dies
+// on the ledger's UNIQUE constraint with a raw driver error on its first run.
+func TestMigrate_TwoConnectionsAgainstOneFreshFileApplyItOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "race.db")
+	const n = 6
+
+	stores := make([]*SQLite, n)
+	for i := range stores {
+		st, err := Open(context.Background(), path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		defer st.Close()
+		stores[i] = st
+	}
+
+	var wg sync.WaitGroup
+	applied := make([][]string, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	for i, st := range stores {
+		wg.Add(1)
+		go func(i int, st *SQLite) {
+			defer wg.Done()
+			<-start
+			applied[i], errs[i] = Migrate(context.Background(), st.DB())
+		}(i, st)
+	}
+	close(start)
+	wg.Wait()
+
+	ran := 0
+	for i := range stores {
+		if errs[i] != nil {
+			t.Errorf("connection %d failed to migrate a fresh database: %v", i, errs[i])
+		}
+		ran += len(applied[i])
+	}
+	if t.Failed() {
+		return
+	}
+	// Every migration ran exactly once across all of them.
+	var rows int
+	if err := stores[0].DB().QueryRowContext(context.Background(),
+		`SELECT count(*) FROM schema_migrations`).Scan(&rows); err != nil {
+		t.Fatalf("count schema_migrations: %v", err)
+	}
+	if ran != rows {
+		t.Errorf("%d migration(s) reported as applied across %d connections, but "+
+			"schema_migrations holds %d row(s)", ran, n, rows)
 	}
 }

@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -240,8 +241,17 @@ const (
 // They are round numbers chosen so a report stays readable, not measurements of
 // anything; the interface labels them as editable defaults with no source.
 const (
-	DefaultMaxFindings  = 500
-	DefaultMaxFileBytes = 4000000
+	DefaultMaxFindings = 500
+	// DefaultMaxFileBytes is MaxSourceChars, deliberately, and the two must
+	// stay equal. This is the size of a file the app will READ; MaxSourceChars
+	// is the length of one it will SAVE, restated from the scan_report
+	// source_text column's CHECK. When this was the larger of the two, a file
+	// between the two figures was read, reported on in full, and then refused
+	// at the save with a limit the Settings screen and the published explainer
+	// had both said was 4000000. A limit a user is shown has to be one the app
+	// can honour. A file is UTF-8, so a cap in bytes can never admit more
+	// characters than itself.
+	DefaultMaxFileBytes = MaxSourceChars
 	DefaultExcerptChars = 120
 )
 
@@ -305,8 +315,14 @@ func ValidateSettingValue(key string, value int64) FieldErrors {
 			errs.Add("valueInt", "a report cannot carry more than 100000 findings")
 		}
 	case SettingMaxFileBytes:
-		if value > 100000000 {
-			errs.Add("valueInt", "this app does not read files larger than 100000000 bytes")
+		// The comment above says the upper bounds are the column CHECKs
+		// restated. For this key that was not true: the bound was 100000000
+		// and no column carries it, so a user could raise the read limit to
+		// fifty times the length the save path accepts. MaxSourceChars is the
+		// figure scan_report.source_text is actually CHECKed against.
+		if value > MaxSourceChars {
+			errs.Add("valueInt", fmt.Sprintf(
+				"this app does not read files larger than %d bytes", MaxSourceChars))
 		}
 	case SettingExcerptChars:
 		if value > 2000 {

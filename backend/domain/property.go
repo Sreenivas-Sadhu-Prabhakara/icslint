@@ -27,6 +27,9 @@ type ParamValue struct {
 	// one of its delimiters. Section 3.2: "Property parameter values MUST NOT
 	// contain the DQUOTE character."
 	InnerQuote bool
+	// Offset is where the value begins in the unfolded content line, which is
+	// what anchors a finding about it to the physical line it is written on.
+	Offset int
 }
 
 // Param is one property parameter: a name and one or more values.
@@ -68,6 +71,26 @@ type Property struct {
 	// Folded is true when the property was written across more than one
 	// physical line.
 	Folded bool
+	// Segments maps offsets in Raw back to physical lines. See LineAt.
+	Segments []FoldSegment
+}
+
+// LineAt returns the physical line the byte at offset off in Raw was read from.
+//
+// For a property written on one line this is always Line. For a folded one it
+// is the continuation line the byte is actually on, which is what a finding
+// about a single character has to report: the line the property starts on does
+// not contain that character, and quoting it as if it did is a report a reader
+// cannot check against the file.
+func (p Property) LineAt(off int) int {
+	line := p.Line
+	for _, seg := range p.Segments {
+		if off < seg.Start {
+			break
+		}
+		line = seg.Line
+	}
+	return line
 }
 
 // Param returns the named parameter, upper-cased comparison, and whether it was
@@ -104,6 +127,7 @@ func ParseProperty(c ContentLine) Property {
 		LastLine: c.LastLine,
 		Raw:      c.Text,
 		Folded:   c.Folded,
+		Segments: c.Segments,
 	}
 
 	s := c.Text
@@ -151,6 +175,7 @@ func ParseProperty(c ContentLine) Property {
 // index of the character that ended it.
 func parseParamValue(s string, i int) (ParamValue, int) {
 	var pv ParamValue
+	pv.Offset = i
 	if i < len(s) && s[i] == '"' {
 		pv.Quoted = true
 		i++
@@ -194,8 +219,19 @@ func parseParamValue(s string, i int) (ParamValue, int) {
 // section 3.1 allows: "iana-token = 1*(ALPHA / DIGIT / "-")". An x-name is a
 // name that begins "X-", which is the same character set.
 func ValidName(name string) bool {
+	return FirstInvalidNameByte(name) < 0
+}
+
+// FirstInvalidNameByte returns the index of the first byte of name that a
+// property name may not carry, or -1 when every byte is allowed. An empty name
+// answers 0: the fault is at the start of it.
+//
+// The index is what lets a finding about a name be anchored to the physical
+// line the offending character is on, which for a folded property is not
+// necessarily the line the name starts on.
+func FirstInvalidNameByte(name string) int {
 	if name == "" {
-		return false
+		return 0
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
@@ -205,10 +241,10 @@ func ValidName(name string) bool {
 		case c >= '0' && c <= '9':
 		case c == '-':
 		default:
-			return false
+			return i
 		}
 	}
-	return true
+	return -1
 }
 
 // IsControlChar reports whether b is one of the characters section 3.1 excludes

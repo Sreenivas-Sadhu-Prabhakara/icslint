@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -33,14 +34,22 @@ func Migrate(ctx context.Context, sqlDB *sql.DB) ([]string, error) {
 // Three properties this function is built around:
 //
 //   - One transaction per file. Each migration runs inside a single BEGIN ...
-//     COMMIT together with its own INSERT INTO schema_migrations, so a failure
-//     rolls the whole file back and the ledger and the schema can never
-//     disagree. A half-applied migration is impossible. SQLite is one of the
-//     databases where this actually holds for schema changes as well as for
-//     rows: a table made inside a rolled-back transaction leaves nothing
-//     behind. The SQL files therefore contain no BEGIN or COMMIT of their own.
-//   - Idempotent at the runner level. A second call applies nothing and returns
-//     an empty slice.
+//     COMMIT together with the ledger read that decided to run it and its own
+//     INSERT INTO schema_migrations, so a failure rolls the whole file back and
+//     the ledger and the schema can never disagree. A half-applied migration is
+//     impossible. SQLite is one of the databases where this actually holds for
+//     schema changes as well as for rows: a table made inside a rolled-back
+//     transaction leaves nothing behind. The SQL files therefore contain no
+//     BEGIN or COMMIT of their own.
+//   - Idempotent at the runner level, and across processes. A second call
+//     applies nothing and returns an empty slice. So does a second PROCESS
+//     started at the same moment against the same fresh file: the decision
+//     "is 0001 applied?" and the act of applying it are one transaction, taken
+//     under the write lock (backend/store.DSN sets _txlock=immediate), so the
+//     loser of the race re-reads a ledger that already names 0001 and applies
+//     nothing. Checking the ledger outside the transaction, as an earlier
+//     version of this file did, let two processes both decide to apply 0001 and
+//     handed the loser a raw UNIQUE-constraint error on its first run.
 //   - Forward-only. There are no down-migrations. A mistake is corrected by a
 //     new numbered file, never by editing or renumbering an applied one.
 func MigrateFS(ctx context.Context, sqlDB *sql.DB, fsys fs.FS, dir, ledgerDDL string) ([]string, error) {
@@ -53,24 +62,19 @@ func MigrateFS(ctx context.Context, sqlDB *sql.DB, fsys fs.FS, dir, ledgerDDL st
 		return nil, err
 	}
 
-	applied, err := appliedVersions(ctx, sqlDB)
-	if err != nil {
-		return nil, err
-	}
-
 	var ran []string
 	for _, f := range files {
-		if applied[f.version] {
-			continue
-		}
 		sqlText, err := fs.ReadFile(fsys, f.path)
 		if err != nil {
 			return ran, fmt.Errorf("read migration %s: %w", f.name, err)
 		}
-		if err := applyMigration(ctx, sqlDB, f.version, string(sqlText)); err != nil {
+		applied, err := applyMigration(ctx, sqlDB, f.version, string(sqlText))
+		if err != nil {
 			return ran, fmt.Errorf("migration %s (%s): %w", f.version, f.name, err)
 		}
-		ran = append(ran, f.version)
+		if applied {
+			ran = append(ran, f.version)
+		}
 	}
 	return ran, nil
 }
@@ -111,35 +115,41 @@ func migrationFiles(fsys fs.FS, dir string) ([]migrationFile, error) {
 	return out, nil
 }
 
-func appliedVersions(ctx context.Context, sqlDB *sql.DB) (map[string]bool, error) {
-	rows, err := sqlDB.QueryContext(ctx, `SELECT version FROM schema_migrations`)
-	if err != nil {
-		return nil, fmt.Errorf("read schema_migrations: %w", err)
+// versionApplied reads the ledger for one version INSIDE the caller's
+// transaction. It is deliberately not a helper that takes a *sql.DB: a ledger
+// read that happens outside the transaction that acts on it is the race this
+// runner exists to avoid.
+func versionApplied(ctx context.Context, tx *sql.Tx, version string) (bool, error) {
+	var one int
+	err := tx.QueryRowContext(ctx,
+		`SELECT 1 FROM schema_migrations WHERE version = ?`, version).Scan(&one)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read schema_migrations: %w", err)
 	}
-	defer rows.Close()
-
-	applied := map[string]bool{}
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, fmt.Errorf("scan schema_migrations: %w", err)
-		}
-		applied[v] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read schema_migrations: %w", err)
-	}
-	return applied, nil
+	return true, nil
 }
 
-// applyMigration runs one file and records it, in one transaction.
+// applyMigration checks the ledger, runs one file and records it, all in one
+// transaction, and reports whether it ran. False with a nil error means the
+// version was already in the ledger when the transaction opened.
 //
 // The whole file is handed to one ExecContext with no bind parameters, which
 // modernc.org/sqlite executes statement by statement as written, so a migration
 // is free to hold as many statements as it needs. The ledger row is written by
 // a second, parameterised statement inside the same transaction.
-func applyMigration(ctx context.Context, sqlDB *sql.DB, version, sqlText string) error {
-	return withTx(ctx, sqlDB, func(tx *sql.Tx) error {
+func applyMigration(ctx context.Context, sqlDB *sql.DB, version, sqlText string) (bool, error) {
+	ran := false
+	err := withTx(ctx, sqlDB, func(tx *sql.Tx) error {
+		done, err := versionApplied(ctx, tx, version)
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
 		if _, err := tx.ExecContext(ctx, sqlText); err != nil {
 			return err
 		}
@@ -148,6 +158,8 @@ func applyMigration(ctx context.Context, sqlDB *sql.DB, version, sqlText string)
 			version, nowTimestamp()); err != nil {
 			return fmt.Errorf("record in schema_migrations: %w", err)
 		}
+		ran = true
 		return nil
 	})
+	return ran, err
 }

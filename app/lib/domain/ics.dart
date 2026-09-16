@@ -85,18 +85,49 @@ List<SourceLine> splitLines(String src) {
   return out;
 }
 
+/// Records that the text from [start] onwards came from physical line [line],
+/// up to the next segment's start. Mirrors `FoldSegment` in
+/// backend/domain/line.go.
+///
+/// Without this, every finding about a folded property was reported against the
+/// line the property STARTS on, and the excerpt shown beside it was that first
+/// physical line -- so a control character on a continuation line was reported
+/// at a line whose text does not contain it, quoting an excerpt with no trace
+/// of it.
+class FoldSegment {
+  const FoldSegment(this.start, this.line);
+
+  final int start;
+  final int line;
+}
+
 /// One logical line: a physical line plus every continuation folded onto it.
 class ContentLine {
-  ContentLine(this.line, this.lastLine, this.text, this.folded);
+  ContentLine(this.line, this.lastLine, this.text, this.folded, this.segments);
 
-  /// The 1-based number of the FIRST physical line. This is the anchor every
-  /// finding about this property reports.
+  /// The 1-based number of the FIRST physical line. This is the anchor a
+  /// finding about the property AS A WHOLE reports.
   int line;
   int lastLine;
   String text;
   bool folded;
 
+  /// Maps offsets in [text] back to the physical lines they were read from.
+  List<FoldSegment> segments;
+
   bool get blank => text.trim().isEmpty;
+
+  /// The physical line the code unit at [off] in [text] was read from.
+  int lineAt(int off) {
+    var n = line;
+    for (final seg in segments) {
+      if (off < seg.start) {
+        break;
+      }
+      n = seg.line;
+    }
+    return n;
+  }
 }
 
 bool _isContinuation(String text) =>
@@ -112,19 +143,28 @@ List<ContentLine> unfold(List<SourceLine> lines) {
   for (final ln in lines) {
     if (_isContinuation(ln.text) && out.isNotEmpty) {
       final last = out.last;
+      // The offset the continuation's text lands at is the length of what has
+      // been joined so far, recorded before it is appended.
+      last.segments.add(FoldSegment(last.text.length, ln.number));
       last.text += ln.text.substring(1);
       last.lastLine = ln.number;
       last.folded = true;
       continue;
     }
-    out.add(ContentLine(ln.number, ln.number, ln.text, false));
+    out.add(ContentLine(ln.number, ln.number, ln.text, false,
+        <FoldSegment>[FoldSegment(0, ln.number)]));
   }
   return out;
 }
 
 /// One value of one parameter.
 class ParamValue {
-  ParamValue(this.text, this.quoted, this.unterminatedQuote, this.innerQuote);
+  ParamValue(this.text, this.quoted, this.unterminatedQuote, this.innerQuote,
+      this.offset);
+
+  /// Where the value begins in the unfolded content line, which is what anchors
+  /// a finding about it to the physical line it is written on.
+  final int offset;
 
   final String text;
   final bool quoted;
@@ -159,6 +199,7 @@ class IcsProperty {
     required this.raw,
     required this.noSeparator,
     required this.folded,
+    required this.segments,
   });
 
   final int line;
@@ -176,6 +217,25 @@ class IcsProperty {
   /// True when the line carried no unquoted colon at all.
   final bool noSeparator;
   final bool folded;
+
+  /// Maps offsets in [raw] back to physical lines. See [lineAt].
+  final List<FoldSegment> segments;
+
+  /// The physical line the code unit at [off] in [raw] was read from.
+  ///
+  /// For a property written on one line this is always [line]. For a folded one
+  /// it is the continuation line the code unit is actually on, which is what a
+  /// finding about a single character has to report.
+  int lineAt(int off) {
+    var n = line;
+    for (final seg in segments) {
+      if (off < seg.start) {
+        break;
+      }
+      n = seg.line;
+    }
+    return n;
+  }
 
   Param? param(String name) {
     final want = name.toUpperCase();
@@ -239,6 +299,7 @@ IcsProperty parseProperty(ContentLine c) {
       raw: s,
       noSeparator: false,
       folded: c.folded,
+      segments: c.segments,
     );
   }
   return IcsProperty(
@@ -251,6 +312,7 @@ IcsProperty parseProperty(ContentLine c) {
     raw: s,
     noSeparator: true,
     folded: c.folded,
+    segments: c.segments,
   );
 }
 
@@ -262,6 +324,7 @@ class _ParsedValue {
 }
 
 _ParsedValue _parseParamValue(String s, int i) {
+  final offset = i;
   if (i < s.length && s[i] == '"') {
     i++;
     final buf = StringBuffer();
@@ -285,7 +348,8 @@ _ParsedValue _parseParamValue(String s, int i) {
       }
       text = '$text"${s.substring(start, i)}';
     }
-    return _ParsedValue(ParamValue(text, true, !closed, innerQuote), i);
+    return _ParsedValue(
+        ParamValue(text, true, !closed, innerQuote, offset), i);
   }
   final start = i;
   var innerQuote = false;
@@ -296,14 +360,22 @@ _ParsedValue _parseParamValue(String s, int i) {
     i++;
   }
   return _ParsedValue(
-      ParamValue(s.substring(start, i), false, false, innerQuote), i);
+      ParamValue(s.substring(start, i), false, false, innerQuote, offset), i);
 }
 
 /// Whether a property name is made only of the characters section 3.1 allows:
 /// "iana-token = 1*(ALPHA / DIGIT / "-")".
-bool validName(String name) {
+bool validName(String name) => firstInvalidNameByte(name) < 0;
+
+/// The index of the first code unit of [name] that a property name may not
+/// carry, or -1 when every one is allowed. An empty name answers 0.
+///
+/// The index is what lets a finding about a name be anchored to the physical
+/// line the offending character is on, which for a folded property is not
+/// necessarily the line the name starts on.
+int firstInvalidNameByte(String name) {
   if (name.isEmpty) {
-    return false;
+    return 0;
   }
   for (var i = 0; i < name.length; i++) {
     final c = name.codeUnitAt(i);
@@ -312,10 +384,10 @@ bool validName(String name) {
         (c >= 0x30 && c <= 0x39) ||
         c == 0x2D;
     if (!ok) {
-      return false;
+      return i;
     }
   }
-  return true;
+  return -1;
 }
 
 /// Whether [c] is one of the characters section 3.1 excludes from every value:
@@ -563,10 +635,18 @@ int _daysInMonth(int year, int month) {
 
 /// Whether the leading date part names a real calendar date, and the time part a
 /// real time of day. This is the semantic check the shape check cannot make.
-bool dateValid(String value) {
+///
+/// It is the conjunction of the two halves below, which are separate because
+/// the two halves are separate in RFC 5545 as well: the date part is section
+/// 3.3.4's and the time of day is section 3.3.12's, and a finding has to say
+/// which of them the value broke and quote that one.
+bool dateValid(String value) =>
+    dateValidDatePart(value) && dateValidTimePart(value);
+
+/// Whether the leading eight digits name a real calendar date. Section 3.3.4.
+bool dateValidDatePart(String value) {
   final v = value.trim();
-  final form = classifyTime(v);
-  if (form == TimeForm.unknown) {
+  if (classifyTime(v) == TimeForm.unknown) {
     return false;
   }
   final year = int.parse(v.substring(0, 4));
@@ -578,7 +658,15 @@ bool dateValid(String value) {
   if (month < 1 || month > 12) {
     return false;
   }
-  if (day < 1 || day > _daysInMonth(year, month)) {
+  return day >= 1 && day <= _daysInMonth(year, month);
+}
+
+/// Whether the time of day is a real one. A DATE has no time part, so it
+/// passes. Section 3.3.12.
+bool dateValidTimePart(String value) {
+  final v = value.trim();
+  final form = classifyTime(v);
+  if (form == TimeForm.unknown) {
     return false;
   }
   if (!form.isDateTime) {
